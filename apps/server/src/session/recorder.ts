@@ -348,6 +348,18 @@ function writeFitFile(
     encoder.onMesg(Profile.MesgNum.LAP, fitMesg(lapFields(samples, laps[i]!, i)));
   }
 
+  const powerValues = samples.map((sample) => sample.powerW);
+  const cadenceValues = samples.filter((sample) => sample.cadenceRpm > 0).map((sample) => sample.cadenceRpm);
+  const hrValues = samples.filter((sample) => sample.hrBpm !== null).map((sample) => sample.hrBpm as number);
+  const speedValues = samples.map((sample) => sample.speedKmh / 3.6);
+  const maxPower = powerValues.length > 0 ? Math.round(Math.max(...powerValues)) : undefined;
+  const maxCadence = cadenceValues.length > 0 ? Math.round(Math.max(...cadenceValues)) : undefined;
+  const maxHeartRate = hrValues.length > 0 ? Math.round(Math.max(...hrValues)) : undefined;
+  const avgSpeed = speedValues.length > 0 ? mean(speedValues) : undefined;
+  const maxSpeed = speedValues.length > 0 ? Math.max(...speedValues) : undefined;
+  // Standard cycling energy conversion (~24% gross mechanical efficiency): 1 kJ mechanical work ≈ 1 kcal.
+  const totalCalories = Math.round(summary.workKj);
+
   encoder.onMesg(Profile.MesgNum.SESSION, fitMesg({
     messageIndex: 0,
     timestamp: endDate,
@@ -360,9 +372,15 @@ function writeFitFile(
     totalTimerTime: summary.durationS,
     totalDistance: summary.distanceM,
     avgPower: summary.avgPowerW,
+    ...(maxPower !== undefined ? { maxPower } : {}),
     normalizedPower: summary.weightedPowerW,
     avgCadence: summary.avgCadenceRpm,
+    ...(maxCadence !== undefined ? { maxCadence } : {}),
+    ...(avgSpeed !== undefined ? { avgSpeed } : {}),
+    ...(maxSpeed !== undefined ? { maxSpeed } : {}),
     totalWork: Math.round(summary.workKj * 1000),
+    totalCalories,
+    ...(opts.ftpW !== undefined ? { thresholdPower: Math.round(opts.ftpW) } : {}),
     ...(opts.ftpW !== undefined && summary.trainingLoad !== null
       ? {
           intensityFactor: intensity(summary.weightedPowerW, opts.ftpW),
@@ -370,6 +388,7 @@ function writeFitFile(
         }
       : {}),
     ...(summary.avgHrBpm !== null ? { avgHeartRate: summary.avgHrBpm } : {}),
+    ...(maxHeartRate !== undefined ? { maxHeartRate } : {}),
     firstLapIndex: 0,
     numLaps: laps.length,
   }));
@@ -403,9 +422,12 @@ function lapFields(
   }
   const inLap = samples.filter((sample) => sample.ts > lap.startTs && sample.ts <= lap.endTs);
   const power = inLap.map((sample) => sample.powerW);
+  const cadence = inLap.filter((sample) => sample.cadenceRpm > 0).map((sample) => sample.cadenceRpm);
   const hrValues = inLap.filter((sample) => sample.hrBpm !== null).map((sample) => sample.hrBpm as number);
+  const speeds = inLap.map((sample) => sample.speedKmh / 3.6);
   const lastInLap = inLap[inLap.length - 1];
   const distanceM = lastInLap !== undefined ? lastInLap.distanceM - baselineM : 0;
+  const lapWorkJ = power.reduce((sum, value) => sum + value, 0);
   const fields: Record<string, unknown> = {
     messageIndex: index,
     timestamp: new Date(lap.endTs),
@@ -417,8 +439,12 @@ function lapFields(
     totalTimerTime: lap.ridingS,
     totalDistance: Math.max(0, distanceM),
     avgPower: power.length > 0 ? Math.round(mean(power)) : 0,
+    ...(power.length > 0 ? { maxPower: Math.round(Math.max(...power)) } : {}),
     avgCadence: averageCadence(inLap),
-    ...(hrValues.length > 0 ? { avgHeartRate: Math.round(mean(hrValues)) } : {}),
+    ...(cadence.length > 0 ? { maxCadence: Math.round(Math.max(...cadence)) } : {}),
+    ...(speeds.length > 0 ? { avgSpeed: mean(speeds), maxSpeed: Math.max(...speeds) } : {}),
+    totalCalories: Math.round(lapWorkJ / 1000),
+    ...(hrValues.length > 0 ? { avgHeartRate: Math.round(mean(hrValues)), maxHeartRate: Math.round(Math.max(...hrValues)) } : {}),
     sport: 'cycling',
     subSport: 'indoorCycling',
   };

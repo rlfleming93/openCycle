@@ -15,7 +15,7 @@ import { registerVoyageRoutes } from './api/voyageRoutes.js';
 import { registerWs } from './api/ws.js';
 import { attachDiscoveries } from './game/discoveries.js';
 import { attachVoyage } from './game/voyage.js';
-import { GarminConnector } from './garmin/connect.js';
+import { boundGarminAccounts, GarminConnector, startGarminKeepalive } from './garmin/connect.js';
 import { runGarminLogin } from './garmin/login.js';
 import { watchImportFolder } from './garmin/dropFolder.js';
 import { attachAutoUpload, UploadQueue } from './garmin/uploadQueue.js';
@@ -94,6 +94,24 @@ attachRideControls(hub, engine, {
 const garmin = new GarminConnector(dataDir, app.log);
 const uploadQueue = new UploadQueue(db, garmin, (message) => app.log.info({ message }, 'garmin queue'));
 attachAutoUpload(engine, db, uploadQueue);
+const listRiderNames = (): Map<string, string> => {
+  const rows = db.prepare('SELECT id, data FROM profiles').all() as Array<{ id: string; data: string }>;
+  const map = new Map<string, string>();
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.data) as { name?: unknown };
+      map.set(row.id, typeof parsed.name === 'string' && parsed.name !== '' ? parsed.name : row.id);
+    } catch {
+      map.set(row.id, row.id);
+    }
+  }
+  return map;
+};
+const stopGarminKeepalive = startGarminKeepalive(
+  () => [...listRiderNames().keys()],
+  garmin,
+  app.log,
+);
 registerActivitiesRoutes(app, { db, engine, importZip: (buf, riderId) => importGarminZip(db, buf, riderId) });
 registerGarminRoutes(app, {
   db,
@@ -101,7 +119,14 @@ registerGarminRoutes(app, {
   connector: garmin,
   engine,
   hasLogin: (riderId) => garmin.hasLogin(riderId),
-  runLogin: (riderId, onProgress) => runGarminLogin(dataDir, riderId, onProgress),
+  runLogin: (riderId, onProgress) => {
+    const names = listRiderNames();
+    const otherAccounts = new Map<string, string>();
+    for (const [accountId, ownerId] of boundGarminAccounts(dataDir, riderId)) {
+      otherAccounts.set(accountId, names.get(ownerId) ?? ownerId);
+    }
+    return runGarminLogin(dataDir, riderId, onProgress, { conflictAccounts: otherAccounts });
+  },
 });
 registerTrainingRoutes(app, { db });
 registerPlansRoutes(app, { db, workoutLibrary });
@@ -130,6 +155,8 @@ if (webDir !== undefined) {
 }
 
 app.addHook('onClose', async () => {
+  stopGarminKeepalive();
+  uploadQueue.stop();
   stopImportWatcher();
   // Stop riders (finalizing their rides), flush any buffered samples, then
   // disconnect devices; the DB closes last so every write lands.

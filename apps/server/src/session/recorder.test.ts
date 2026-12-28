@@ -182,12 +182,17 @@ describe('Recorder', () => {
     expect(session.totalTimerTime).toBeCloseTo(120, 2);
     expect(session.totalDistance).toBeCloseTo(1200, 2);
     expect(session.avgPower).toBe(200);
+    expect(session.maxPower).toBe(200);
     expect(session.normalizedPower).toBe(200);
+    expect(session.thresholdPower).toBe(250);
+    expect(session.totalCalories).toBe(24);
     expect(session.intensityFactor).toBeCloseTo(0.8, 3);
     expect(session.trainingStressScore).toBeCloseTo(2.1, 6);
     expect(session.totalWork).toBe(24_000);
     expect(session.avgCadence).toBe(90);
+    expect(session.maxCadence).toBe(90);
     expect(session.avgHeartRate).toBe(145);
+    expect(session.maxHeartRate).toBe(145);
     expect(session.numLaps).toBe(2);
 
     const activity = messages.activityMesgs![0]!;

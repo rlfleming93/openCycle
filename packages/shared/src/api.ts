@@ -98,9 +98,17 @@ export const DeviceSampleSchema = z.object({
   hrBpm: z.number().min(20).max(250).optional(),
 });
 
+export const GarminLoginHealthSchema = z.enum(['connected', 'expiring', 'expired', 'missing']);
+
 export const GarminLoginStatusSchema = z.object({
   hasLogin: z.boolean(),
   state: z.enum(['idle', 'installing', 'running', 'failed']),
+  health: GarminLoginHealthSchema.optional(),
+  refreshExpiresAt: z.number().nullable().optional(),
+  accountId: z.string().min(1).optional(),
+  accountName: z.string().min(1).optional(),
+  rateLimitedUntil: z.number().nullable().optional(),
+  pendingUploads: z.number().int().nonnegative().optional(),
   error: z.string().min(1).optional(),
 });
 
@@ -141,4 +149,5 @@ export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;
 export type WsClientMessage = z.infer<typeof WsClientMessageSchema>;
 export type AdapterState = z.infer<typeof AdapterStateSchema>;
 export type DeviceSample = z.infer<typeof DeviceSampleSchema>;
+export type GarminLoginHealth = z.infer<typeof GarminLoginHealthSchema>;
 export type GarminLoginStatus = z.infer<typeof GarminLoginStatusSchema>;

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 
 import { chromium, type Browser, type Page, type Response } from 'playwright';
 
-import { GARMIN, GARMIN_TICKET_RE, exchangeTicket, garminLoginStatePath } from './connect.js';
+import { GARMIN, GARMIN_TICKET_RE, exchangeTicket, garminLoginStatePath, type ExchangeTicketOptions } from './connect.js';
 
 export type GarminLoginProgress = 'installing' | 'running';
 
@@ -166,11 +166,12 @@ export async function runGarminLogin(
   dataDir: string,
   riderId: string,
   onProgress: (state: GarminLoginProgress) => void,
+  opts: ExchangeTicketOptions = {},
 ): Promise<void> {
   const signIn = await openGarminSignIn(onProgress);
   onProgress('running');
   try {
-    await exchangeTicket(garminLoginStatePath(dataDir, riderId), await signIn.ticket());
+    await exchangeTicket(garminLoginStatePath(dataDir, riderId), await signIn.ticket(), undefined, opts);
   } finally {
     await signIn.close();
   }

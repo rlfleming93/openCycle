@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { FastifyInstance } from 'fastify';
 import { z, ZodError } from 'zod';
 import {
   parseZwo,
+  resolveLegs,
+  resolveSteps,
   RiderProfileSchema,
   RiderStartSchema,
   WorkoutSchema,
   ZwoParseError,
+  type LegKind,
   type RiderProfile,
   type RiderStart,
   type Workout,
@@ -45,12 +48,50 @@ export class ApiError extends Error {
 
 export type WorkoutSource = 'library' | 'import';
 
+export interface WorkoutPreviewBar {
+  kind: LegKind;
+  durationS: number;
+  startPct: number;
+  endPct: number;
+}
+
 export interface WorkoutListItem {
   id: string;
   name: string;
   description: string;
   tags: string[];
   source: WorkoutSource;
+  durationS: number;
+  estimatedIf: number;
+  estimatedTss: number;
+  bars: WorkoutPreviewBar[];
+}
+
+function summarizeWorkout(workout: Workout): Pick<WorkoutListItem, 'durationS' | 'estimatedIf' | 'estimatedTss' | 'bars'> {
+  const legs = resolveLegs(workout);
+  const steps = resolveSteps(workout);
+  const durationS = steps.length > 0 ? steps[steps.length - 1]!.endS : 0;
+  let weightedSum4 = 0;
+  let weightedDur = 0;
+  for (const step of steps) {
+    const dur = Math.max(0, step.endS - step.startS);
+    const pct = step.targetPctFtp ?? 0.6;
+    weightedSum4 += dur * pct ** 4;
+    weightedDur += dur;
+  }
+  const estimatedIf = weightedDur > 0 ? Math.round((weightedSum4 / weightedDur) ** 0.25 * 100) / 100 : 0;
+  const estimatedTss = Math.round((durationS / 3600) * estimatedIf ** 2 * 100);
+  const bars: WorkoutPreviewBar[] = legs.map((leg) => {
+    const startPct = leg.startPctFtp ?? 0.55;
+    const endPct = leg.endPctFtp ?? startPct;
+    return {
+      kind: leg.kind,
+      durationS: Math.max(0, leg.endS - leg.startS),
+      startPct,
+      endPct,
+    };
+  });
+  return { durationS, estimatedIf, estimatedTss, bars };
 }
 
 interface LibraryEntry {
@@ -85,6 +126,7 @@ export class WorkoutLibrary {
         description: workout.description,
         tags: workout.tags,
         source,
+        ...summarizeWorkout(workout),
       }))
       .sort((a, b) =>
         a.source === b.source ? a.name.localeCompare(b.name) : a.source.localeCompare(b.source),
@@ -107,6 +149,7 @@ export class WorkoutLibrary {
       description: workout.description,
       tags: workout.tags,
       source: 'import',
+      ...summarizeWorkout(workout),
     };
   }
 
@@ -252,6 +295,13 @@ function registerDeviceRoutes(app: FastifyInstance, ctx: ApiContext): void {
 function registerWorkoutRoutes(app: FastifyInstance, ctx: ApiContext): void {
   app.get('/api/workouts', async () => ctx.workoutLibrary.list());
 
+  app.get('/api/workouts/:id', async (req) => {
+    const { id } = parseOr400(IdParamSchema, req.params);
+    const workout = ctx.workoutLibrary.get(id);
+    if (workout === undefined) throw new ApiError(404, `Unknown workout ${id}`);
+    return { ...workout, legs: resolveLegs(workout), ...summarizeWorkout(workout) };
+  });
+
   app.post('/api/workouts/import', async (req, reply) => {
     const { xml } = parseOr400(ImportBodySchema, req.body);
     let workout: Workout;
@@ -335,6 +385,25 @@ function registerRideRoutes(app: FastifyInstance, ctx: ApiContext): void {
     }
     reply.type('application/octet-stream');
     reply.send(createReadStream(row.fitPath));
+  });
+
+  app.delete('/api/rides/:id', async (req, reply) => {
+    const { id } = parseOr400(IdParamSchema, req.params);
+    const row = ctx.db
+      .prepare('SELECT ended_at AS endedAt, fit_path AS fitPath FROM rides WHERE id = ?')
+      .get(id) as { endedAt: number | null; fitPath: string | null } | undefined;
+    if (row === undefined) throw new ApiError(404, `Unknown ride ${id}`);
+    if (row.endedAt === null) throw new ApiError(409, 'Cannot delete an active ride');
+    ctx.db.prepare('DELETE FROM ride_samples WHERE ride_id = ?').run(id);
+    ctx.db.prepare('DELETE FROM rides WHERE id = ?').run(id);
+    if (row.fitPath !== null && existsSync(row.fitPath)) {
+      try {
+        unlinkSync(row.fitPath);
+      } catch {
+        // File already removed or inaccessible; DB row is already deleted.
+      }
+    }
+    reply.code(204).send();
   });
 }
 

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { SessionEngine } from '../session/engine.js';
 import { openDb, type Db } from '../storage/db.js';
+import { GarminError } from './connect.js';
 import { attachAutoUpload, UploadQueue, type UploadConnector } from './uploadQueue.js';
 
 /** Records calls, can block, and can reject — never touches a real browser. */
@@ -240,7 +241,7 @@ describe('attachAutoUpload', () => {
     expect(connector.uploads).toEqual([]);
   });
 
-  it('skips riders without a saved Garmin login even when autoUpload is on', async () => {
+  it('marks ride failed with actionable message when autoUpload is on but no Garmin login exists', async () => {
     const db = freshDb();
     const connector = new FakeConnector();
     connector.hasLoginResult = false;
@@ -253,9 +254,49 @@ describe('attachAutoUpload', () => {
 
     engine.emit('event', { kind: 'riderLeft', riderId: 'p1', ts: 1_700_000_200_000 });
     await sleep(50);
-    expect(statusOf(db, 'r1').uploadStatus).toBeNull();
+    expect(statusOf(db, 'r1').uploadStatus).toBe('failed');
+    expect(statusOf(db, 'r1').uploadError).toMatch(/Garmin not connected/);
     expect(connector.uploads).toEqual([]);
     expect(connector.loginChecks).toContain('p1');
+  });
+
+  it('retries transient errors automatically and succeeds on retry', async () => {
+    const db = freshDb();
+    const connector = new FakeConnector();
+    let calls = 0;
+    connector.uploadFit = async (riderId, fitPath) => {
+      calls += 1;
+      connector.uploads.push({ riderId, fitPath });
+      if (calls === 1) throw new GarminError('transient', '503 Service Unavailable');
+    };
+    const queue = new UploadQueue(db, connector, () => {}, { retryDelaysMs: [15] });
+    insertRide(db, { id: 'r1', riderId: 'p1', fitPath: '/tmp/x.fit' });
+
+    queue.enqueue('r1');
+    await waitFor(() => statusOf(db, 'r1').uploadStatus === 'uploaded');
+    expect(calls).toBe(2);
+    queue.stop();
+  });
+
+  it('enqueuePendingForRider queues real unuploaded rides and skips 0-watt junk rides', async () => {
+    const db = freshDb();
+    const connector = new FakeConnector();
+    const queue = new UploadQueue(db, connector);
+    insertRide(db, { id: 'r-real', riderId: 'p1', fitPath: '/tmp/real.fit' });
+    insertRide(db, { id: 'r-junk', riderId: 'p1', fitPath: '/tmp/junk.fit' });
+    db.prepare('UPDATE rides SET summary = ? WHERE id = ?').run(
+      JSON.stringify({ durationS: 3600, distanceM: 25000, avgPowerW: 110 }),
+      'r-real',
+    );
+    db.prepare('UPDATE rides SET summary = ? WHERE id = ?').run(
+      JSON.stringify({ durationS: 1000, distanceM: 0, avgPowerW: 0 }),
+      'r-junk',
+    );
+
+    const queued = queue.enqueuePendingForRider('p1');
+    expect(queued).toBe(1);
+    await waitFor(() => statusOf(db, 'r-real').uploadStatus === 'uploaded');
+    expect(statusOf(db, 'r-junk').uploadStatus).toBeNull();
   });
 
   it('ignores non-riderLeft events', async () => {

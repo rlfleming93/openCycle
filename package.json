@@ -25,6 +25,7 @@
     "dev": "concurrently -n server,web -c blue,green \"pnpm --filter @opencycle/server dev\" \"pnpm --filter @opencycle/web dev\"",
     "dev:server": "pnpm --filter @opencycle/server dev",
     "garmin:login": "pnpm --filter @opencycle/server exec tsx scripts/garmin-login.ts",
+    "garmin:keepalive": "pnpm --filter @opencycle/server exec tsx scripts/garmin-keepalive.ts",
     "workout:validate": "pnpm --filter @opencycle/server exec tsx scripts/workout-validate.ts"
   },
   "devDependencies": {
