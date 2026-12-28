@@ -2,26 +2,26 @@ import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
 /**
- * Cinematic lens (vision law 5): scene (HDR) → highlight-only bloom (13-tap
- * down / tent up mip chain) + anamorphic horizontal streak on the hottest
- * points → filmic tone map (AgX) → gentle vignette, chromatic aberration in
- * the outer 15% only, very light grain. Supercruise adds a faint blue warp in
- * the left/right bands between the route strip and the rider cards.
+ * Cinematic lens (vision law 5): 4× MSAA HDR scene → highlight-only bloom
+ * (13-tap Karis-filtered down / tent up mip chain) + cinema anamorphic
+ * horizontal streak on the hottest points → filmic tone map (AgX) with rich
+ * obsidian blacks → subtle vignette, outer-edge chromatic aberration, delicate
+ * film grain. Supercruise adds an electric edge warp in the side bands.
  *
- * Rung ≥ 1 bypasses the lens: the scene still renders to the HDR target but
- * goes straight through the tone map, so colours stay correct.
+ * Rung ≥ 1 bypasses the lens: the scene still renders to the HDR target and
+ * goes straight through AgX tone mapping so colours stay faithful.
  */
 const LEVELS = 6;
 /** Linear HDR level where bloom and the streak start (soft knee below it). */
-const BLOOM_THRESHOLD = 1.4;
-const BLOOM_KNEE = 0.6;
-const BLOOM_GAIN = 0.05;
-/** Each coarser bloom level adds this fraction: a tight glow, no veil over the shadow. */
-const BLOOM_SPREAD = 0.5;
-const STREAK_THRESHOLD = 5.0;
-const STREAK_GAIN = 0.07;
-const STREAK_TINT = new THREE.Color(0.55, 0.72, 1.0);
-const GRAIN = 0.018;
+const BLOOM_THRESHOLD = 1.25;
+const BLOOM_KNEE = 0.55;
+const BLOOM_GAIN = 0.085;
+/** Each coarser bloom level adds this fraction: luminous halo without veiling shadows. */
+const BLOOM_SPREAD = 0.56;
+const STREAK_THRESHOLD = 3.2;
+const STREAK_GAIN = 0.11;
+const STREAK_TINT = new THREE.Color(0.62, 0.8, 1.0);
+const GRAIN = 0.011;
 
 /** What the world asks of the lens this frame. */
 export interface LensState {
@@ -90,7 +90,7 @@ void main() {
   float wsum = 0.0;
   for (int i = -7; i <= 7; i++) {
     float fi = float(i);
-    float w = exp(-abs(fi) * 0.32);
+    float w = exp(-abs(fi) * 0.28);
     vec3 c = texture2D(tSrc, vUv + vec2(fi * uStep * uTexel.x, 0.0)).rgb;
     acc += max(c - uCut, 0.0) * w;
     wsum += w;
@@ -134,7 +134,7 @@ void main() {
     float band = edgeX * edgeX * smoothstep(0.14, 0.3, sy) * (1.0 - smoothstep(0.42, 0.57, sy)) * uSupercruise;
     vec2 radial = c / max(length(c), 1e-4);
     vec2 uv = vUv - c * band * 0.012;
-    float ca = smoothstep(0.85, 1.0, max(e.x, e.y)) * 0.0022 + band * 0.004;
+    float ca = smoothstep(0.84, 1.0, max(e.x, e.y)) * 0.002 + band * 0.0045;
     vec4 scene = texture2D(tScene, uv);
     col = ca > 0.0
       ? vec3(texture2D(tScene, uv + radial * ca).r, scene.g, texture2D(tScene, uv - radial * ca).b)
@@ -143,30 +143,34 @@ void main() {
     float glow = clamp(scene.a, 0.0, 1.0);
     col += texture2D(tBloom, uv).rgb * (${BLOOM_GAIN.toFixed(3)} * glow);
     col += texture2D(tStreak, uv).rgb * uStreakTint * (${STREAK_GAIN.toFixed(3)} * glow);
-    col += vec3(0.004, 0.01, 0.03) * band;
+    col += vec3(0.005, 0.014, 0.038) * band;
   }
   col = AgXToneMapping(col);
+  // Subtle cinematic vibrance: lifts deep nebula & planet colour without clipping highlights.
+  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  col = mix(vec3(luma), col, 1.12);
   if (uLens > 0.5) {
     vec2 v = (vUv - 0.5) * vec2(uAspect, 1.0);
     float r = length(v) / length(vec2(uAspect, 1.0) * 0.5);
-    col *= 1.0 - 0.3 * smoothstep(0.45, 1.05, r);
+    col *= 1.0 - 0.24 * smoothstep(0.48, 1.08, r);
   }
   col = ocSrgb(clamp(col, 0.0, 1.0));
   if (uLens > 0.5) {
-    // Film grain lives in the mids: blacks stay black, whites stay clean.
+    // Film grain lives gently in the mids: obsidian blacks stay spotless.
     float l = dot(col, vec3(0.299, 0.587, 0.114));
     col += (ocHash12(gl_FragCoord.xy + fract(uFrame * 0.618) * 947.0) - 0.5) * ${GRAIN.toFixed(3)} * 4.0 * l * (1.0 - l);
   }
   gl_FragColor = vec4(col, 1.0);
 }`;
 
-function target(width: number, height: number, depth: boolean): THREE.WebGLRenderTarget {
+function target(width: number, height: number, depth: boolean, samples = 0): THREE.WebGLRenderTarget {
   return new THREE.WebGLRenderTarget(width, height, {
     type: THREE.HalfFloatType,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     depthBuffer: depth,
     generateMipmaps: false,
+    samples,
   });
 }
 
@@ -174,7 +178,7 @@ export class Post {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly sceneRT = target(2, 2, true);
+  private readonly sceneRT: THREE.WebGLRenderTarget;
   private readonly mips: THREE.WebGLRenderTarget[] = [];
   private readonly streakA = target(2, 2, false);
   private readonly streakB = target(2, 2, false);
@@ -190,6 +194,10 @@ export class Post {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
+    // WebGL2 multisample HDR renderbuffer: eliminates aliasing on ship hulls,
+    // rings and asteroids with negligible cost on Apple Silicon.
+    const msaa = renderer.capabilities.isWebGL2 ? Math.min(4, renderer.capabilities.maxSamples) : 0;
+    this.sceneRT = target(2, 2, true, msaa);
     // Draw-call accounting needs one reset per frame, not one per pass.
     renderer.info.autoReset = false;
     for (let i = 0; i < LEVELS; i++) this.mips.push(target(2, 2, false));

@@ -271,6 +271,7 @@ export class Fx {
         probe.head.visible = false;
         probe.hold = 0;
         this.flashLife = 0;
+        destination.triggerScanWave();
         destination.surfacePoint(probe.dir, this.scratch);
         (this.flash.geometry.getAttribute('position') as THREE.BufferAttribute).setXYZ(
           0,

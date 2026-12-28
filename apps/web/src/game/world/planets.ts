@@ -50,20 +50,34 @@ const ATMOSPHERE_GAIN = 1.1;
 /** How far out along the key direction the anchor hangs, for the system's own light angle. */
 const ANCHOR_DISTANCE = 3800;
 
-/** Planet palette families, seeded by the destination. */
+/**
+ * Six distinct seeded world archetypes (oceanic, volcanic forge, cryo-ice,
+ * terracotta canyon, storm giant, bioluminescent eden) so every arrived
+ * system feels like a bespoke world with its own night-side life.
+ */
 const FAMILIES = [
-  { sea: 0x122a52, land: 0x2f4470, cloud: 0x9fb2e0, accent: 0x7fd8ff },
-  { sea: 0x0f3330, land: 0x2f6a52, cloud: 0xa7d8c8, accent: 0xffc38a },
-  { sea: 0x241a44, land: 0x463263, cloud: 0xc0a8e0, accent: 0xffb0c8 },
-  { sea: 0x14202e, land: 0x3b4a5c, cloud: 0xbcccda, accent: 0xf5d488 },
+  // 0: Oceanic Archipelago — deep cobalt seas, coastal emerald-slate continents, crisp clouds, cyan air + orbital beacons
+  { sea: 0x0b254a, land: 0x26544e, cloud: 0xc2d8f2, accent: 0x62d8ff, night: 0xffc470, archetype: 0 },
+  // 1: Volcanic Forge — obsidian basalt crust, glowing magma fissures across the night side, amber-ember air
+  { sea: 0x161116, land: 0x3b2a26, cloud: 0x705852, accent: 0xff7b42, night: 0xff5a1f, archetype: 1 },
+  // 2: Cryo-Europa — glacial sapphire-white ice shell, deep tectonic fractures, turquoise aurorae
+  { sea: 0x1a3a52, land: 0x7aa6c2, cloud: 0xd8ecf8, accent: 0x78f0e2, night: 0x4ef5c8, archetype: 2 },
+  // 3: Canyon / Dusk — terracotta mesas, shadowed basins, thin golden cirrus, sunset rim
+  { sea: 0x2a1f1e, land: 0x784834, cloud: 0xdfc2a4, accent: 0xffb670, night: 0xffcf88, archetype: 3 },
+  // 4: Banded Storm Giant — turbulent jade-gold-indigo cloud belts, high-altitude haze
+  { sea: 0x162d3d, land: 0x5c7f8e, cloud: 0xdbe6dc, accent: 0x8fe6c8, night: 0x6cd8ff, archetype: 4 },
+  // 5: Bioluminescent Eden — deep indigo seas, violet-teal highlands, vibrant emerald-cyan polar aurorae
+  { sea: 0x13193b, land: 0x34466e, cloud: 0xbcc4eb, accent: 0x9c8cff, night: 0x5ee6a8, archetype: 5 },
 ] as const;
 
 interface Palette {
   family: number;
+  archetype: number;
   sea: THREE.Color;
   land: THREE.Color;
   cloud: THREE.Color;
   accent: THREE.Color;
+  night: THREE.Color;
 }
 
 function planetPalette(seed: string): Palette {
@@ -71,10 +85,12 @@ function planetPalette(seed: string): Palette {
   const f = FAMILIES[family]!;
   return {
     family,
+    archetype: f.archetype,
     sea: new THREE.Color(f.sea),
     land: new THREE.Color(f.land),
     cloud: new THREE.Color(f.cloud),
     accent: new THREE.Color(f.accent),
+    night: new THREE.Color(f.night),
   };
 }
 
@@ -98,10 +114,12 @@ uniform vec3 uSea;
 uniform vec3 uLand;
 uniform vec3 uCloud;
 uniform vec3 uAtmo;
+uniform vec3 uNightGlow;
 uniform vec3 uKey;
 uniform vec3 uSunDir;
 uniform vec3 uFill;
 uniform vec3 uSeedOffset;
+uniform float uArchetype;
 uniform float uOctaves;
 uniform float uBandFreq;
 uniform float uBandMix;
@@ -109,46 +127,106 @@ uniform float uLandLevel;
 uniform float uCloudAmount;
 uniform float uAtmoGain;
 uniform float uTime;
+uniform float uScanWave;
 ${NOISE_GLSL}
 
 // Air lit from behind scatters forward: the limb blazes when you look toward
-// the light, and the light that grazes through it is reddened.
+// the light, and grazing rays redden through a crisp sunset terminator.
 vec3 ocAirGlow(vec3 N, vec3 V) {
   float ndl = dot(N, uSunDir);
   float c = max(dot(-uSunDir, V), 0.0);
-  float forward = 0.06 + 0.9 * pow(c, 5.0) + 1.4 * pow(c, 60.0);
-  float litAir = smoothstep(-0.35, 0.15, ndl);
-  vec3 tint = mix(uAtmo, vec3(1.0, 0.42, 0.18), smoothstep(0.25, -0.25, ndl) * 0.75);
+  float forward = 0.09 + 0.95 * pow(c, 4.5) + 1.6 * pow(c, 48.0);
+  float litAir = smoothstep(-0.38, 0.18, ndl);
+  vec3 sunset = vec3(1.0, 0.44, 0.16);
+  vec3 tint = mix(uAtmo, sunset, smoothstep(0.28, -0.22, ndl) * 0.72);
   return tint * uKey * litAir * forward;
 }
 
 vec3 ocSurface(vec3 dirObj, vec3 N, vec3 V, vec3 worldPos) {
-  vec3 p = normalize(dirObj);
-  float terrain = ocFbm(p * 2.4 + uSeedOffset, uOctaves);
-  float warp = ocFbm(p * 1.7 + uSeedOffset * 0.5, min(uOctaves, 3.0)) - 0.5;
-  float bands = sin(p.y * uBandFreq + warp * 3.2) * 0.5 + 0.5;
-  float height = mix(terrain, bands * 0.6 + terrain * 0.4, uBandMix);
+  // Gentle axial rotation so the world feels alive during arrival orbit.
+  float spin = uTime * 0.008;
+  float cs = cos(spin), sn = sin(spin);
+  vec3 p0 = normalize(dirObj);
+  vec3 p = vec3(p0.x * cs - p0.z * sn, p0.y, p0.x * sn + p0.z * cs);
 
-  float landMask = smoothstep(uLandLevel, uLandLevel + 0.06, height);
-  vec3 surface = mix(uSea, uLand, landMask);
+  float warp = ocFbm(p * 1.9 + uSeedOffset * 0.5, min(uOctaves, 3.0)) - 0.5;
+  float terrain = ocFbm(p * 2.6 + warp * 0.55 + uSeedOffset, uOctaves);
+  float detail = ocFbm(p * 8.5 + uSeedOffset * 1.3, min(uOctaves, 4.0));
+  float bands = sin(p.y * uBandFreq + warp * 3.8 + detail * 0.6) * 0.5 + 0.5;
+  float height = mix(terrain, bands * 0.65 + terrain * 0.35, uBandMix);
 
-  float clouds = ocFbm(p * 3.1 + uSeedOffset * 1.7 + vec3(uTime * 0.02, 0.0, 0.0), min(uOctaves, 3.0));
-  surface = mix(surface, uCloud, smoothstep(0.55, 0.82, clouds) * uCloudAmount);
+  float landMask = smoothstep(uLandLevel, uLandLevel + 0.055, height);
+  // Subtle elevation shading on continents and shallow coastal shelves.
+  float coast = smoothstep(uLandLevel - 0.05, uLandLevel + 0.01, height) * (1.0 - landMask);
+  vec3 seaCol = mix(uSea, uSea * 1.5 + uAtmo * 0.12, coast * 0.65);
+  vec3 landCol = mix(uLand * 0.85, uLand * 1.35 + vec3(0.1), smoothstep(uLandLevel + 0.06, 0.85, height));
+  // Ice cracks on Cryo-Europa archetype (2).
+  if (abs(uArchetype - 2.0) < 0.5) {
+    float crack = 1.0 - smoothstep(0.0, 0.035, abs(ocFbm(p * 4.2 + warp * 0.8 + uSeedOffset, 4.0) - 0.5));
+    landCol = mix(landCol, uSea * 0.7 + vec3(0.05, 0.25, 0.3), crack * 0.7);
+  }
+  vec3 surface = mix(seaCol, landCol, landMask) * (0.86 + 0.28 * detail);
 
-  // One light: Lambert from the anchor with a short soft terminator; the
-  // night side keeps only the faint cool sky bounce.
+  // Swirling cloud deck with subtle offset shadow cast onto the surface below.
+  vec3 cloudP = p * 3.2 + uSeedOffset * 1.7 + vec3(uTime * 0.015, 0.0, 0.0);
+  float cloudRaw = ocFbm(cloudP + warp * 0.6, min(uOctaves, 4.0));
+  float clouds = smoothstep(0.52, 0.8, cloudRaw) * uCloudAmount;
+  float cloudShadow = smoothstep(0.53, 0.8, ocFbm(cloudP - uSunDir * 0.045 + warp * 0.6, min(uOctaves, 3.0))) * uCloudAmount;
+  surface *= 1.0 - cloudShadow * 0.38;
+  surface = mix(surface, uCloud, clouds);
+
+  // Anchor key light with crisp sunset terminator band.
   float ndl = dot(N, uSunDir);
-  float lit = smoothstep(-0.04, 0.2, ndl) * max(ndl, 0.0);
-  vec3 col = surface * (uKey * lit + uFill);
+  float lit = smoothstep(-0.05, 0.22, ndl) * max(ndl, 0.0);
+  float term = exp(-pow((ndl - 0.03) * 8.5, 2.0));
+  vec3 keyLight = uKey * (lit + term * vec3(0.28, 0.12, 0.04));
+  vec3 col = surface * (keyLight + uFill * 1.45);
+
+  // Specular sun-glint over oceans & ice, masked by clouds.
   vec3 h = normalize(uSunDir + V);
-  col += uKey * pow(max(dot(N, h), 0.0), 40.0) * 0.08 * (1.0 - landMask) * step(0.0, ndl);
-  float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+  float specMask = (1.0 - landMask * 0.85) * (1.0 - clouds * 0.9);
+  col += uKey * pow(max(dot(N, h), 0.0), 48.0) * 0.22 * specMask * smoothstep(0.0, 0.15, ndl);
+
+  // Night-side life so even a backlit arrival planet has unmistakable depth:
+  float nightMask = smoothstep(0.12, -0.22, ndl);
+  if (abs(uArchetype - 1.0) < 0.5) {
+    // Volcanic forge: incandescent magma rifts glowing through dark crust.
+    float rift = 1.0 - smoothstep(0.0, 0.032, abs(ocFbm(p * 4.8 + warp * 1.1 + uSeedOffset, 4.0) - 0.5));
+    float ember = pow(rift, 1.8) * smoothstep(0.35, 0.72, detail);
+    col += uNightGlow * ember * (0.45 + 1.4 * nightMask) * (1.0 - clouds * 0.7);
+  } else if (uCloudAmount > 0.01) {
+    // Shimmering polar aurora curtains + delicate coastal/orbital beacon clusters on the dark hemisphere.
+    float polarBand = exp(-pow((abs(p.y) - 0.76) * 11.0, 2.0));
+    float curtain = smoothstep(0.42, 0.78, ocFbm(vec3(atan(p.z, p.x) * 3.0 + uTime * 0.18, p.y * 6.0, uSeedOffset.x), 3.0));
+    col += uNightGlow * polarBand * curtain * nightMask * 0.55;
+    if (uArchetype < 0.5 || abs(uArchetype - 5.0) < 0.5) {
+      float cluster = smoothstep(0.68, 0.86, ocFbm(p * 14.0 + uSeedOffset, 3.0));
+      float sparks = smoothstep(0.76, 0.92, ocNoise(p * 52.0 + uSeedOffset));
+      col += uNightGlow * cluster * sparks * landMask * nightMask * (1.0 - clouds * 0.85) * 0.85;
+    }
+  }
+
+  // Atmospheric Fresnel limb scattering.
+  float fres = pow(1.0 - max(dot(N, V), 0.0), 2.8);
   col += ocAirGlow(N, V) * fres * uAtmoGain;
+
+  // Orbital survey scan pulse: sweeping telemetry wave + faint lat/lon scan grid on clean survey hit.
+  if (uScanWave > 0.001 && uScanWave < 1.0) {
+    float sweepY = mix(1.15, -1.15, uScanWave);
+    float band = exp(-pow((p0.y - sweepY) * 14.0, 2.0));
+    float trail = smoothstep(sweepY, sweepY + 0.35, p0.y) * smoothstep(sweepY + 0.5, sweepY, p0.y);
+    float latLine = smoothstep(0.94, 1.0, abs(sin(p0.y * 28.0)));
+    float lonLine = smoothstep(0.96, 1.0, abs(sin(atan(p0.z, p0.x) * 12.0)));
+    float grid = max(latLine, lonLine) * trail * 0.65;
+    float fade = sin(uScanWave * 3.14159265);
+    col += vec3(0.37, 0.95, 0.72) * (band * 1.45 + grid) * fade;
+  }
+
   return col;
 }
 
 vec3 ocAtmosphere(vec3 N, vec3 V, float h) {
-  return ocAirGlow(N, V) * uAtmoGain * exp(-h * 4.0) * (1.0 - h) * 0.8;
+  return ocAirGlow(N, V) * uAtmoGain * exp(-h * 3.6) * (1.0 - h) * 0.95;
 }`;
 
 const MESH_VERT = /* glsl */ `
@@ -295,6 +373,7 @@ export class Destination {
   private worldRadius = 0;
   private elapsedS = 0;
   private reveal = 1;
+  private scanWaveT = -1;
   private readonly lightDir = new THREE.Vector3();
 
   constructor() {
@@ -487,6 +566,11 @@ export class Destination {
     const octaves = u.rung >= 4 ? 3 : 7;
     this.planetMat.uniforms.uOctaves!.value = octaves;
     this.planetMat.uniforms.uTime!.value = this.elapsedS;
+    if (this.scanWaveT >= 0) {
+      this.scanWaveT += u.dtS / 1.8;
+      if (this.scanWaveT >= 1) this.scanWaveT = -1;
+    }
+    this.planetMat.uniforms.uScanWave!.value = this.scanWaveT < 0 ? 0 : this.scanWaveT;
     this.moonMat.uniforms.uTime!.value = this.elapsedS;
     this.moonMat.uniforms.uOctaves!.value = Math.min(octaves, 4);
     this.ringMat.uniforms.uPlanetR!.value = this.worldRadius;
@@ -509,6 +593,11 @@ export class Destination {
         f.lit.rotation.y += u.dtS * 0.08;
       }
     }
+  }
+
+  /** Trigger a holographic survey scan wave across the destination planet. */
+  triggerScanWave(): void {
+    this.scanWaveT = 0.002;
   }
 
   /** Current world-space radius of the planet disc. */
@@ -589,10 +678,12 @@ function surfaceUniforms(palette: Palette, kind: SurfaceKind): Record<string, TH
     uLand: { value: new THREE.Color() },
     uCloud: { value: new THREE.Color() },
     uAtmo: { value: new THREE.Color() },
+    uNightGlow: { value: new THREE.Color() },
     uKey: { value: new THREE.Color(0xffffff) },
     uSunDir: { value: new THREE.Vector3(0, 1, 0) },
     uFill: { value: new THREE.Color() },
     uSeedOffset: { value: new THREE.Vector3() },
+    uArchetype: { value: 0 },
     uOctaves: { value: 7 },
     uBandFreq: { value: 9 },
     uBandMix: { value: 0.25 },
@@ -600,6 +691,7 @@ function surfaceUniforms(palette: Palette, kind: SurfaceKind): Record<string, TH
     uCloudAmount: { value: 0.85 },
     uAtmoGain: { value: 1.1 },
     uTime: { value: 0 },
+    uScanWave: { value: 0 },
   };
   applySurfaceUniforms(uniforms, palette, kind);
   return uniforms;
@@ -611,17 +703,22 @@ function applySurfaceUniforms(u: Record<string, THREE.IUniform>, palette: Palett
   (u.uLand!.value as THREE.Color).copy(palette.land);
   (u.uCloud!.value as THREE.Color).copy(palette.cloud);
   (u.uAtmo!.value as THREE.Color).copy(palette.accent);
+  (u.uNightGlow!.value as THREE.Color).copy(palette.night);
+  u.uArchetype!.value = kind === 'planet' ? palette.archetype : 0;
   (u.uSeedOffset!.value as THREE.Vector3).set(
     palette.family * 13.7,
     palette.family * 7.1 + 2.3,
     palette.family * 3.3 + 5.9,
   );
   if (kind === 'planet') {
-    u.uBandFreq!.value = 9;
-    u.uBandMix!.value = 0.25;
-    u.uLandLevel!.value = 0.52;
-    u.uCloudAmount!.value = 0.85;
-    u.uAtmoGain!.value = ATMOSPHERE_GAIN;
+    const isGiant = palette.archetype === 4;
+    const isVolcanic = palette.archetype === 1;
+    const isIce = palette.archetype === 2;
+    u.uBandFreq!.value = isGiant ? 18 : 9;
+    u.uBandMix!.value = isGiant ? 0.82 : isVolcanic ? 0.1 : 0.22;
+    u.uLandLevel!.value = isGiant ? 0.45 : isIce ? 0.32 : isVolcanic ? 0.38 : 0.5;
+    u.uCloudAmount!.value = isGiant ? 0.35 : isVolcanic ? 0.42 : isIce ? 0.28 : 0.82;
+    u.uAtmoGain!.value = ATMOSPHERE_GAIN * (isGiant ? 1.25 : 1.1);
   } else {
     u.uBandFreq!.value = 0;
     u.uBandMix!.value = 0;

@@ -46,6 +46,7 @@ import { clamp, clamp01, damp, easeInCubic, radians, smoothstep } from './math.j
  * enters the HUD zones (KEEP_OUT: route strip, workout sidebar, rider cards).
  */
 export type ShotSetup = 'chase' | 'side' | 'wide';
+export type CameraMode = 'auto' | ShotSetup;
 
 interface Setup {
   /** Where the aim direction lands on screen. */
@@ -116,10 +117,11 @@ export class CameraRig {
   arrivalT = 0;
   /** True once the push-in has finished (the field drops to a slow drift). */
   orbiting = false;
-  /** Current setup; changes only at leg boundaries. */
+  /** Current setup; changes only at leg boundaries (or on manual camera mode override). */
   setup: ShotSetup = 'chase';
   /** True on the frame of a hard cut (the field respawns its volume). */
   cut = false;
+  private cameraMode: CameraMode = 'auto';
   private arrivalMs = -1;
   private legKey = '';
   private readonly pos = new THREE.Vector3();
@@ -143,6 +145,11 @@ export class CameraRig {
   private kickAmp = 0;
   /** Leg-boundary cuts wait until this render time (a kill holds the shot). */
   private holdUntilMs = -1;
+
+  /** Override automatic shot rotation (`auto` restores leg-boundary cuts). */
+  setMode(mode: CameraMode): void {
+    this.cameraMode = mode;
+  }
 
   /** Boost at a burn start: FOV kick plus a gentle rotation kick. */
   boost(nowMs: number): void {
@@ -185,15 +192,15 @@ export class CameraRig {
     const push = easeInCubic(t);
     const sinceArrivalS = this.arrivalMs < 0 ? 0 : (nowMs - this.arrivalMs) / 1000;
 
-    // Hard cuts at leg boundaries only, deferred while a kill plays out.
+    // Hard cuts at leg boundaries only, deferred while a kill plays out (unless manually overridden).
     const legIndex = frame.legIndex ?? -1;
-    const key = `${legIndex}:${frame.legKind ?? 'none'}:${this.arrivalMs >= 0 ? 'arrival' : 'cruise'}`;
+    const key = `${legIndex}:${frame.legKind ?? 'none'}:${this.arrivalMs >= 0 ? 'arrival' : 'cruise'}:${this.cameraMode}`;
     this.cut = false;
     if (frame.events.some((e) => e.kind === 'raider' && e.outcome === 'down')) this.holdUntilMs = nowMs + KILL_HOLD_MS;
-    if (key !== this.legKey && nowMs >= this.holdUntilMs) {
+    if (key !== this.legKey && (this.cameraMode !== 'auto' || nowMs >= this.holdUntilMs)) {
       const first = this.legKey === '';
       this.legKey = key;
-      const next = this.pickSetup(frame, legIndex);
+      const next = this.cameraMode === 'auto' ? this.pickSetup(frame, legIndex) : this.cameraMode;
       if (next !== this.setup || first) {
         this.setup = next;
         this.cut = true;

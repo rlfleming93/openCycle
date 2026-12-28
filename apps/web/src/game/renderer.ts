@@ -68,6 +68,7 @@ export interface GameRendererHooks {
  */
 export class GameRenderer {
   private readonly container: HTMLElement;
+  private readonly getState: () => AppState;
   private readonly hooks: GameRendererHooks;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly world: GameWorld;
@@ -93,6 +94,7 @@ export class GameRenderer {
 
   constructor(container: HTMLElement, getState: () => AppState, hooks: GameRendererHooks = {}) {
     this.container = container;
+    this.getState = getState;
     this.hooks = hooks;
 
     this.renderer = new THREE.WebGLRenderer({
@@ -139,7 +141,11 @@ export class GameRenderer {
     if (dtS > 0) this.degrade(dtS);
 
     const frame = this.director.sample(nowMs);
-    this.world.update(frame, nowMs, dtS, { rung: this.rung, viewportH: this.internalH });
+    this.world.update(frame, nowMs, dtS, {
+      rung: this.rung,
+      viewportH: this.internalH,
+      cameraMode: this.getState().cameraMode,
+    });
     window.__ocDrawCalls = this.post.render(this.world.lens);
     this.trackFrameTime(dtS * 1000);
     this.hooks.onDestinationScreen?.(

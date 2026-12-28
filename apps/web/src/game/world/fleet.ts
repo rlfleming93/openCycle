@@ -146,6 +146,8 @@ uniform sampler2D uBaseMap;
 uniform sampler2D uNormalMap;
 uniform sampler2D uOrmMap;
 uniform sampler2D uEmissiveMap;
+uniform samplerCube uSky;
+uniform float uSkyGain;
 uniform vec3 uAccent;
 uniform vec3 uKeyColor;
 uniform vec3 uSunDir;
@@ -168,36 +170,55 @@ varying vec3 vWorldPos;
 
 void main() {
   vec4 base = texture2D(uBaseMap, vUv);
-  vec3 albedo = mix(base.rgb, uAccent, clamp(base.a, 0.0, 1.0));
+  float accentMask = clamp(base.a, 0.0, 1.0);
+  vec3 albedo = mix(base.rgb, uAccent, accentMask);
   vec3 N = normalize(vNormalW);
   N = ocApplyNormalMap(uNormalMap, vUv, N, vWorldPos);
   vec3 orm = texture2D(uOrmMap, vUv).rgb;
   float ao = mix(1.0, orm.r, 0.85);
-  float rough = clamp(orm.g, 0.08, 1.0);
+  float rough = clamp(orm.g * mix(1.0, 0.72, accentMask), 0.1, 1.0);
   float metal = clamp(orm.b, 0.0, 1.0);
 
   vec3 V = normalize(cameraPosition - vWorldPos);
-  vec3 key = uKeyColor * max(dot(N, uSunDir), 0.0);
-  vec3 col = albedo * (key + ocAmbient(N, uAmbient)) * ao;
-
-  // Blinn spec: tight on metal panels, broad and weak on paint.
+  float ndv = max(dot(N, V), 0.001);
+  float ndl = max(dot(N, uSunDir), 0.0);
   vec3 H = normalize(uSunDir + V);
-  float specPower = exp2(1.0 + 9.0 * (1.0 - rough));
-  float specGain = (0.03 + 0.42 * metal) * (0.4 + 0.6 * (1.0 - rough));
-  col += uKeyColor * pow(max(dot(N, H), 0.0), specPower) * specGain;
+  float ndh = max(dot(N, H), 0.0);
+  float hdv = max(dot(H, V), 0.0);
 
-  // Silhouette rim: separates the hull from the void. Backlit (the key behind
-  // the hull) the edges catch the key itself.
-  float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-  col += uRimColor * fres * uRimGain * (0.45 + 0.55 * metal);
-  col += uKeyColor * fres * max(dot(-V, uSunDir), 0.0) * (0.3 + 0.7 * smoothstep(-0.4, 0.4, dot(N, uSunDir))) * 0.35;
+  // Cook-Torrance GGX specular + energy-conserving metallic diffuse.
+  vec3 F0 = mix(vec3(0.045), albedo, metal);
+  vec3 F = F0 + (1.0 - F0) * pow(1.0 - hdv, 5.0);
+  float a = rough * rough;
+  float a2 = a * a;
+  float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+  float D = a2 / max(3.14159265 * denom * denom, 1e-4);
+  float k = (rough + 1.0) * (rough + 1.0) * 0.125;
+  float G = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+  vec3 spec = (D * G * F) / max(4.0 * ndv * ndl, 0.001);
+  vec3 kD = (1.0 - F) * (1.0 - metal * 0.88);
+  vec3 col = (kD * albedo * uKeyColor * ndl + spec * uKeyColor * ndl * 0.75) * ao;
+  col += albedo * ocAmbient(N, uAmbient) * ao * (1.0 - metal * 0.45);
+
+  // Real-time HDR sky environment reflections on metallic panels and clearcoat livery.
+  if (uSkyGain > 0.001) {
+    vec3 R = reflect(-V, N);
+    vec3 env = textureCube(uSky, R).rgb;
+    vec3 Fenv = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 4.0);
+    col += env * Fenv * uSkyGain * (0.45 + 1.45 * (1.0 - rough)) * ao;
+  }
+
+  // Silhouette rim: separates titanium edges cleanly from deep obsidian space.
+  float fres = pow(1.0 - ndv, 3.0);
+  col += uRimColor * fres * uRimGain * (0.5 + 0.55 * metal);
+  col += uKeyColor * fres * max(dot(-V, uSunDir), 0.0) * (0.35 + 0.65 * smoothstep(-0.4, 0.4, dot(N, uSunDir))) * 0.48;
 
   // Engine bounce: two analytic lights at the nozzle mouths, plume-coloured.
   for (int i = 0; i < 2; i++) {
     vec3 L = uEnginePos[i] - vWorldPos;
     float d = length(L);
-    float atten = 1.0 / (1.0 + 0.05 * d * d);
-    col += uEngineColor[i] * albedo * atten * (0.3 + 0.7 * max(dot(N, L / max(d, 0.001)), 0.0));
+    float atten = 1.0 / (1.0 + 0.045 * d * d);
+    col += uEngineColor[i] * albedo * atten * (0.32 + 0.68 * max(dot(N, L / max(d, 0.001)), 0.0));
   }
 
   // Explosion flash: a point light at the kill, faded by the caller.
@@ -207,20 +228,18 @@ void main() {
 
   // Frame shift charge: a cold blue shimmer crawling over the hull.
   if (uShimmer > 0.0) {
-    float edge = pow(1.0 - max(dot(N, V), 0.0), 1.6);
+    float edge = pow(1.0 - ndv, 1.6);
     float crawl = 0.5 + 0.5 * sin(vWorldPos.z * 2.6 - uTime * 16.0 + 3.0 * sin(vWorldPos.x * 1.7 + uTime * 5.0));
     col += vec3(0.3, 0.58, 1.0) * uShimmer * (0.03 + edge * (0.2 + 1.1 * crawl * crawl * crawl));
   }
 
-  // Engine faces: the emissive mask (its dark floor is no ambient) glows in
-  // the engines' colour, capped and strongest at grazing angles, so it reads
-  // as a glowing rim, never a flat white decal.
+  // Engine faces: the emissive mask glows in the engines' colour, strongest at grazing angles.
   vec3 em = texture2D(uEmissiveMap, vUv).rgb;
   float glow = smoothstep(0.12, 0.6, max(em.r, max(em.g, em.b)));
   vec3 engine = uEngineColor[0] + uEngineColor[1];
   float engineLum = dot(engine, vec3(0.2126, 0.7152, 0.0722));
-  vec3 tint = engine * (min(engineLum, 0.1) / max(engineLum, 1e-4));
-  col += tint * glow * uEmissiveGain * (0.3 + 2.2 * pow(1.0 - max(dot(N, V), 0.0), 2.0));
+  vec3 tint = engine * (min(engineLum, 0.14) / max(engineLum, 1e-4));
+  col += tint * glow * uEmissiveGain * (0.35 + 2.4 * pow(1.0 - ndv, 2.0));
   gl_FragColor = vec4(col, uOpacity);
 }`;
 
@@ -351,6 +370,17 @@ function solidTexture(r: number, g: number, b: number, a: number, srgb: boolean)
   return tex;
 }
 
+/** 1×1 black cubemap fallback so `samplerCube uSky` is always validly bound before sky bake completes. */
+let fallbackCube: THREE.CubeTexture | null = null;
+function blackCubeTexture(): THREE.CubeTexture {
+  if (fallbackCube !== null) return fallbackCube;
+  const face = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+  face.needsUpdate = true;
+  fallbackCube = new THREE.CubeTexture([face, face, face, face, face, face]);
+  fallbackCube.needsUpdate = true;
+  return fallbackCube;
+}
+
 /**
  * Load and normalize one hull GLB (9 units nose to tail): its baked map kit,
  * nozzles, wing-root hardpoints, RCS points and framing radius. Resolves null
@@ -461,13 +491,15 @@ export function createHullMaterial(asset: HullAsset, accent: THREE.Color): THREE
       uNormalMap: { value: asset.normalMap },
       uOrmMap: { value: asset.ormMap },
       uEmissiveMap: { value: asset.emissiveMap },
+      uSky: { value: blackCubeTexture() },
+      uSkyGain: { value: 0 },
       uAccent: { value: accent.clone() },
       uKeyColor: { value: new THREE.Color(0xffffff) },
       uSunDir: { value: new THREE.Vector3(0, 1, 0) },
       uAmbient: { value: Array.from({ length: 6 }, () => new THREE.Color()) },
       uRimColor: { value: new THREE.Color(0x9fb6ff) },
-      uRimGain: { value: 0.5 },
-      uEmissiveGain: { value: 1.5 },
+      uRimGain: { value: 0.65 },
+      uEmissiveGain: { value: 1.6 },
       uEnginePos: { value: [new THREE.Vector3(), new THREE.Vector3()] },
       uEngineColor: { value: [new THREE.Color(), new THREE.Color()] },
       uFlashPos: { value: new THREE.Vector3() },
@@ -486,14 +518,21 @@ export function createHullMaterial(asset: HullAsset, accent: THREE.Color): THREE
   });
 }
 
-/** Copy the shared key/fill/rim lighting into a hull material. */
-export function lightHull(mat: THREE.ShaderMaterial, lighting: Lighting): void {
+/** Copy the shared key/fill/rim lighting (and optional HDR sky cube) into a hull material. */
+export function lightHull(
+  mat: THREE.ShaderMaterial,
+  lighting: Lighting,
+  skyCube?: THREE.CubeTexture,
+  skyGain?: number,
+): void {
   const u = mat.uniforms;
   (u.uKeyColor!.value as THREE.Color).copy(lighting.key);
   (u.uSunDir!.value as THREE.Vector3).copy(lighting.sunDir);
   // The sky fill updates in place once the sky bake lands: bind by reference.
   u.uAmbient!.value = lighting.ambient;
   (u.uRimColor!.value as THREE.Color).copy(lighting.rim);
+  if (skyCube !== undefined) u.uSky!.value = skyCube;
+  if (skyGain !== undefined) u.uSkyGain!.value = skyGain;
 }
 
 export function disposeHull(asset: HullAsset): void {
@@ -524,6 +563,8 @@ export class Fleet {
   private flashMs = -1;
   private charge = 0;
   private tunnel = 0;
+  private envCube: THREE.CubeTexture | null = null;
+  private envGain = 0;
   private readonly spec: EngineSpec = {
     position: new THREE.Vector3(),
     quaternion: new THREE.Quaternion(),
@@ -575,6 +616,12 @@ export class Fleet {
   /** True once any hull has loaded (the session-start jump waits for it). */
   get ready(): boolean {
     return this.hulls.size > 0;
+  }
+
+  /** Bind the baked HDR sky cubemap for real-time metallic hull reflections. */
+  setEnvironment(cube: THREE.CubeTexture, gain: number): void {
+    this.envCube = cube;
+    this.envGain = gain;
   }
 
   /** Frame shift sequence: charge 0..1 (shimmer, hot engines), tunnel 0..1. */
@@ -1133,9 +1180,9 @@ export class Fleet {
     // Opaque unless the ship is mid-fade, so the hull never reads translucent.
     const wantTransparent = ship.fade < 0.999;
     if (ship.hullMat.transparent !== wantTransparent) ship.hullMat.transparent = wantTransparent;
-    lightHull(ship.hullMat, lighting);
-    u.uEmissiveGain!.value = sync ? 1.9 : 1.5;
-    if (rung >= 4) u.uRimGain!.value = 0.12;
+    lightHull(ship.hullMat, lighting, this.envCube ?? undefined, this.envGain);
+    u.uEmissiveGain!.value = sync ? 2.1 : 1.6;
+    if (rung >= 4) u.uRimGain!.value = 0.14;
     (u.uFlashPos!.value as THREE.Vector3).copy(this.flashPos);
     (u.uFlashColor!.value as THREE.Color).setRGB(9, 6.5, 4).multiplyScalar(flashK * flashK);
     u.uShimmer!.value = this.charge * (1 - this.tunnel);

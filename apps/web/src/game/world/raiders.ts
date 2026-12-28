@@ -187,9 +187,10 @@ void main() {
 }`;
 
 /**
- * Lock reticle, sized in 1080p pixels: a thin dim ring (1.5 px) with twelve
- * short ticks outside it; the lock fills a brighter 2 px arc clockwise from
- * the top, and at full lock the whole ring goes solid and breathes gently.
+ * Lock reticle, sized in 1080p pixels: crisp outer targeting brackets that slowly
+ * rotate and tighten once the clean-survey threshold (85%) is reached, a thin
+ * dim ring with twelve degree ticks, and a luminous lock arc that shifts from
+ * tactical amber to electric emerald at clean lock.
  */
 const RETICLE_FRAG = /* glsl */ `
 uniform float uLock;
@@ -203,15 +204,27 @@ void main() {
   float rp = length(vUv) * uSize;
   float aa = clamp(fwidth(rp), 0.35, 1.5);
   float d = abs(rp - uRing);
-  float t = fract(atan(vUv.x, vUv.y) / 6.2831853 + 1.0);
+  float ang = atan(vUv.x, vUv.y);
+  float t = fract(ang / 6.2831853 + 1.0);
   float ring = 1.0 - smoothstep(0.75 - aa * 0.5, 0.75 + aa * 0.5, d);
-  float arc = (1.0 - smoothstep(1.0 - aa * 0.5, 1.0 + aa * 0.5, d)) * max(step(t, uLock), uSolid);
+  float arc = (1.0 - smoothstep(1.3 - aa * 0.5, 1.3 + aa * 0.5, d)) * max(step(t, uLock), uSolid);
   float gap = abs(fract(t * 12.0 + 0.5) - 0.5) * 6.2831853 / 12.0 * rp;
   float tick = (1.0 - smoothstep(0.7 - aa * 0.5, 0.7 + aa * 0.5, gap))
     * smoothstep(uRing + 2.5, uRing + 3.5, rp) * (1.0 - smoothstep(uRing + 7.5, uRing + 8.5, rp));
-  float breathe = 1.0 + uSolid * 0.25 * sin(uTime * 5.0);
+  // Rotating 4-quadrant tactical brackets outside the lock ring; snap closer on clean lock.
+  float clean = smoothstep(0.84, 0.86, uLock);
+  float brR = uRing + mix(10.5, 6.5, max(clean, uSolid));
+  float rotT = fract((ang + uTime * mix(0.35, 0.08, max(clean, uSolid))) / 6.2831853 + 1.0);
+  float quad = abs(fract(rotT * 4.0) - 0.5);
+  float bracket = (1.0 - smoothstep(1.0 - aa * 0.5, 1.0 + aa * 0.5, abs(rp - brR)))
+    * smoothstep(0.18, 0.14, quad);
+  float breathe = 1.0 + max(uSolid, clean * 0.6) * 0.25 * sin(uTime * 5.5);
   vec3 amber = vec3(1.0, 0.7, 0.32);
-  vec3 col = amber * (ring * 0.16 + tick * 0.5) + mix(amber, vec3(1.0, 0.9, 0.75), uSolid) * arc * 2.4 * breathe;
+  vec3 lockedCol = vec3(0.37, 0.94, 0.68);
+  vec3 accent = mix(amber, lockedCol, max(clean, uSolid));
+  vec3 col = amber * (ring * 0.18 + tick * 0.5)
+    + accent * bracket * 0.95
+    + mix(accent, vec3(1.0, 0.96, 0.88), uSolid * 0.45) * arc * 2.5 * breathe;
   gl_FragColor = vec4(col * uAlpha, 1.0);
 }`;
 
@@ -347,6 +360,8 @@ export class Raiders {
   private asset: HullAsset | null = null;
   private hull: THREE.Object3D | null = null;
   private hullMat: THREE.ShaderMaterial | null = null;
+  private envCube: THREE.CubeTexture | null = null;
+  private envGain = 0;
   /** Hull bounds in its own frame (the reticle frames their screen box). */
   private readonly hullBox = new THREE.Box3();
   private phase: Phase = 'idle';
@@ -591,6 +606,12 @@ export class Raiders {
     this.hull = root;
     this.group.add(root);
     return true;
+  }
+
+  /** Bind the baked HDR sky cubemap for real-time metallic reflections on the raider hull. */
+  setEnvironment(cube: THREE.CubeTexture, gain: number): void {
+    this.envCube = cube;
+    this.envGain = gain;
   }
 
   /** Where the raider is (or died): the fleet's explosion light reads it. */
@@ -1146,7 +1167,7 @@ export class Raiders {
     hull.scale.set(1, 1, this.phase === 'alive' ? lerp(7, 1, easeOutCubic(warpIn)) : 1);
     hull.updateMatrixWorld();
 
-    lightHull(mat, lighting);
+    lightHull(mat, lighting, this.envCube ?? undefined, this.envGain);
     // A hostile ember rim keeps the dark hull readable against the void.
     (mat.uniforms.uRimColor!.value as THREE.Color).setRGB(1.0, 0.3, 0.14);
     mat.uniforms.uRimGain!.value = 0.55;

@@ -11,8 +11,34 @@ import type {
 const TELEMETRY_CAP = 900;
 const EVENTS_CAP = 200;
 const SPACE_GAME_KEY = 'opencycle.spaceGame';
+const AUDIO_MODE_KEY = 'opencycle.audioMode';
+const AUDIO_VOL_KEY = 'opencycle.audioVolume';
 /** Pre-revamp key; migrated once, then removed. */
 const LEGACY_GAME_MODE_KEY = 'opencycle.gameMode';
+
+export type AudioMode = 'full' | 'cues' | 'muted';
+export type CameraMode = 'auto' | 'chase' | 'side' | 'wide';
+
+function loadAudioMode(): AudioMode {
+  if (typeof localStorage === 'undefined') return 'cues';
+  try {
+    const raw = localStorage.getItem(AUDIO_MODE_KEY);
+    if (raw === 'full' || raw === 'cues' || raw === 'muted') return raw;
+    return 'cues';
+  } catch {
+    return 'cues';
+  }
+}
+
+function loadAudioVolume(): number {
+  if (typeof localStorage === 'undefined') return 0.7;
+  try {
+    const raw = Number(localStorage.getItem(AUDIO_VOL_KEY));
+    return Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.7;
+  } catch {
+    return 0.7;
+  }
+}
 
 /**
  * Space game on/off; on by default. Migrates the old tri-state gameMode key
@@ -60,6 +86,15 @@ export interface AppState {
   /** Space game on/off; when off the ride page shows the plain dashboard. */
   spaceGame: boolean;
   setSpaceGame(on: boolean): void;
+  /** Web Audio mode: full sci-fi + cues, workout cues only (music friendly), or muted. */
+  audioMode: AudioMode;
+  setAudioMode(mode: AudioMode): void;
+  audioVolume: number;
+  setAudioVolume(vol: number): void;
+  /** Camera angle mode during space game (`auto` rotates on leg boundaries). */
+  cameraMode: CameraMode;
+  setCameraMode(mode: CameraMode): void;
+  cycleCameraMode(): void;
   applyServer(msg: WsServerMessage): void;
   setWsStatus(s: AppState['wsStatus']): void;
   /**
@@ -83,6 +118,9 @@ export const useAppStore = create<AppState>()((set) => ({
   lastError: null,
   hydrated: false,
   spaceGame: loadSpaceGame(),
+  audioMode: loadAudioMode(),
+  audioVolume: loadAudioVolume(),
+  cameraMode: 'auto',
 
   setSpaceGame: (on) => {
     try {
@@ -93,6 +131,34 @@ export const useAppStore = create<AppState>()((set) => ({
     }
     set({ spaceGame: on });
   },
+
+  setAudioMode: (mode) => {
+    try {
+      localStorage.setItem(AUDIO_MODE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+    set({ audioMode: mode });
+  },
+
+  setAudioVolume: (vol) => {
+    const clamped = Math.min(1, Math.max(0, vol));
+    try {
+      localStorage.setItem(AUDIO_VOL_KEY, String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+    set({ audioVolume: clamped });
+  },
+
+  setCameraMode: (mode) => set({ cameraMode: mode }),
+
+  cycleCameraMode: () =>
+    set((state) => {
+      const order: CameraMode[] = ['auto', 'chase', 'side', 'wide'];
+      const next = order[(order.indexOf(state.cameraMode) + 1) % order.length] ?? 'auto';
+      return { cameraMode: next };
+    }),
 
   applyServer: (msg) => {
     switch (msg.type) {

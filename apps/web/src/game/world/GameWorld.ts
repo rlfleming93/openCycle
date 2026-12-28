@@ -3,6 +3,7 @@ import * as THREE from 'three';
 
 import type { GameFrame } from '../director.js';
 import { Anchor } from './anchor.js';
+import type { CameraMode } from './cameraRig.js';
 import { CameraRig } from './cameraRig.js';
 import { Engines } from './engines.js';
 import { Destination } from './planets.js';
@@ -24,6 +25,8 @@ export interface WorldEnv {
   rung: number;
   /** Internal drawing-buffer height in device px. */
   viewportH: number;
+  /** Optional manual camera angle override. */
+  cameraMode?: CameraMode;
 }
 
 export interface DestinationScreen {
@@ -100,6 +103,8 @@ export class GameWorld {
     renderer.compile(this.scene, this.camera);
     const loaded = await this.fleet.load();
     await this.raiders.load();
+    this.fleet.setEnvironment(this.sky.cubeTexture, 0);
+    this.raiders.setEnvironment(this.sky.cubeTexture, 0);
     renderer.compile(this.scene, this.camera);
     return loaded;
   }
@@ -158,7 +163,11 @@ export class GameWorld {
     this.lens.supercruise = this.fsd.supercruise;
 
     this.engines.begin();
+    const envGain = this.sky.cubeGain * this.fsd.reveal;
+    this.fleet.setEnvironment(this.sky.cubeTexture, envGain);
+    this.raiders.setEnvironment(this.sky.cubeTexture, envGain);
     this.fleet.cameraPosition.copy(this.camera.position);
+    if (env.cameraMode !== undefined) this.rig.setMode(env.cameraMode);
     // Last frame's camera, reticle and raider: the fleet parts its hulls on
     // screen, keeps the wingmen off the raider's reticle and swings the
     // in-band ships' guns onto the raider.

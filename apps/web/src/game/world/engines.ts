@@ -60,14 +60,14 @@ void main() {
   float radial = exp(-x2 * 3.0) * (1.0 - x2);
   float centre = exp(-x2 * 14.0);
   float fade = pow(1.0 - along, 1.5 + 0.6 * (1.0 - hot)) * smoothstep(0.0, 0.04, along);
-  // White-hot along the centre near the nozzle, the throttle colour elsewhere.
-  vec3 col = mix(vEdge, vCore, centre * (1.0 - smoothstep(0.0, 0.45 + 0.3 * hot, along)));
-  float flicker = 0.9 + 0.1 * sin(uTime * 37.0 + along * 17.0 + vParams.w * 6.2831853);
-  // Shock diamonds: standing bright knots on the centre line of an on-target burn.
-  float diamonds = pow(0.5 + 0.5 * cos(along * 28.0), 12.0) * hot * centre * (1.0 - along);
+  // White-hot plasma core near the nozzle transitioning into throttle ion sheath.
+  vec3 col = mix(vEdge, vCore, centre * (1.0 - smoothstep(0.0, 0.5 + 0.32 * hot, along)));
+  float flicker = 0.91 + 0.09 * sin(uTime * 42.0 + along * 19.0 + vParams.w * 6.2831853);
+  // Crisp standing Mach shock diamonds along the centre line on cruise/burn.
+  float diamonds = pow(0.5 + 0.5 * cos(along * 32.0 - uTime * 3.0), 14.0) * (0.35 + 0.95 * hot) * centre * (1.0 - along);
   float a = vParams.x * fade * radial * flicker;
   a *= 1.0 - vParams.z * (0.55 + 0.45 * sin(uTime * 47.0 + along * 9.0));
-  gl_FragColor = vec4((col + vCore * diamonds * 1.5) * a, 1.0);
+  gl_FragColor = vec4((col + mix(vCore, vec3(1.0), 0.35) * diamonds * 2.1) * a, 1.0);
 }`;
 
 const GLOW_VERT = /* glsl */ `

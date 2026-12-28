@@ -31,14 +31,14 @@ export interface Lighting {
 const BAKE_SIZE = 2048;
 /** Each face bakes in this many row bands, one band per frame (~6 ms GPU each). */
 const BAKE_BANDS = 16;
-const FAINT_STARS = 60000;
-const BRIGHT_STARS = 48;
+const FAINT_STARS = 72000;
+const BRIGHT_STARS = 56;
 const NEBULAE = 3;
 const GALAXIES = 6;
 /** Seconds the finished bake takes to fade in. */
 const BAKE_FADE_S = 0.6;
 /** Sky fill as a fraction of the key's luminance: blacks stay deep, not dead. */
-const FILL = 0.035;
+const FILL = 0.042;
 /** A quarter of every fill side takes this cool hue (luminance 1), so a starless side still has one. */
 const FILL_BASE = new THREE.Color(0.1, 0.13, 0.22).multiplyScalar(1 / 0.1383);
 
@@ -117,67 +117,69 @@ ${NOISE_GLSL}
 ${BAND_GLSL}
 varying vec3 vPos;
 
-const vec3 H_ALPHA = vec3(0.578, 0.032, 0.045);
-const vec3 O_III = vec3(0.05, 0.48, 0.43);
-const vec3 REFLECTION = vec3(0.07, 0.2, 0.69);
+const vec3 H_ALPHA = vec3(0.76, 0.08, 0.24);
+const vec3 O_III = vec3(0.06, 0.66, 0.72);
+const vec3 REFLECTION = vec3(0.11, 0.32, 0.92);
 
 vec3 ocGalaxyBand(vec3 d, vec4 b) {
   float y = b.x;
-  float bulge = exp(-b.y * b.y / 0.2);
-  float along = 0.22 + 0.78 * exp(-b.y * b.y / 1.4);
-  float clouds = ocFbm(d * 8.0 + uSeedOff * 1.3, 5.0);
-  float knots = smoothstep(0.5, 0.72, clouds);
-  float mottle = ocFbm(d * 40.0 + uSeedOff, 3.0);
-  // Unresolved stars: a fine grain, so clouds read as crowds of stars, not cotton.
-  float grain = ocNoise(d * 420.0 + uSeedOff) * ocNoise(d * 260.0 - uSeedOff);
-  // Golden-white star clouds with high local contrast; very little fog.
-  float body = exp(-y * y) * (0.04 + 1.9 * knots) * (0.3 + 0.9 * mottle) * (0.25 + 2.2 * grain);
-  float glow = exp(-y * y * 0.25) * 0.03;
-  float core = bulge * exp(-y * y * 0.8) * (0.3 + 2.2 * knots) * (0.5 + 0.8 * mottle) * (0.45 + 1.6 * grain);
-  vec3 arm = vec3(0.72, 0.82, 1.0);
-  vec3 warm = vec3(1.0, 0.86, 0.66);
-  vec3 col = mix(arm, warm, clamp(bulge * 0.9 + knots * 0.15, 0.0, 1.0)) * (along * (body + glow) + core);
-  // Crisp dust lanes: a thin reddened edge, then near-total absorption.
+  float bulge = exp(-b.y * b.y / 0.22);
+  float along = 0.24 + 0.76 * exp(-b.y * b.y / 1.5);
+  // Silk-smooth multi-scale star clouds (no high-frequency TV static grain):
+  // real Milky Way luminosity is velvety integrated starlight carved by dark rifts.
+  vec3 warp = vec3(ocFbm(d * 3.1 + uSeedOff, 3.0), ocFbm(d * 3.1 + uSeedOff + 4.7, 3.0), ocFbm(d * 3.1 - uSeedOff, 3.0)) - 0.5;
+  float clouds = ocFbm(d * 5.8 + warp * 0.9 + uSeedOff * 1.3, 5.0);
+  float knots = smoothstep(0.46, 0.76, clouds);
+  float filaments = pow(clamp(1.0 - abs(ocFbm(d * 11.0 + warp * 1.4, 4.0) - 0.52) * 5.5, 0.0, 1.0), 2.0);
+  float body = exp(-y * y * 1.15) * (0.06 + 1.35 * knots + 0.55 * filaments);
+  float halo = exp(-y * y * 0.22) * 0.045;
+  float core = bulge * exp(-y * y * 0.85) * (0.35 + 1.65 * knots);
+  vec3 arm = vec3(0.48, 0.72, 1.0);
+  vec3 cyanWisp = vec3(0.28, 0.82, 0.88);
+  vec3 warm = vec3(1.0, 0.8, 0.55);
+  vec3 col = mix(arm, cyanWisp, filaments * 0.45);
+  col = mix(col, warm, clamp(bulge * 0.85 + knots * 0.12, 0.0, 1.0)) * (along * (body + halo) + core);
+  // Crisp sculpted dust lanes: warm amber-reddened edge, deep obsidian core.
   float lane = b.w;
-  col *= mix(vec3(1.0), vec3(1.0, 0.84, 0.7), smoothstep(0.1, 0.4, lane) * (1.0 - lane));
-  return col * (1.0 - 0.97 * lane) * 0.04;
+  col *= mix(vec3(1.0), vec3(1.05, 0.74, 0.54), smoothstep(0.12, 0.45, lane) * (1.0 - lane));
+  return col * (1.0 - 0.96 * lane) * 0.036;
 }
 
-// One nebula raymarched through a slab in its own tangent frame: H-alpha
-// sheets on ridged, domain-warped FBM; an OIII-bright hot core; reflection
-// wisps; dust in the front half swallowing what lies behind.
+// One nebula raymarched through a 22-slice volumetric slab: sculpted O-III
+// cyan-teal core, billowing H-alpha rose-crimson ionization ridges, cobalt
+// reflection wisps, and dark foreground Bok globules.
 vec3 ocNebula(vec3 d, vec4 neb, vec4 mixw, float seed, inout float T) {
   float cd = dot(d, neb.xyz);
-  if (cd < cos(neb.w * 1.6)) return vec3(0.0);
+  if (cd < cos(neb.w * 1.65)) return vec3(0.0);
   vec3 t1 = normalize(cross(neb.xyz, abs(neb.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
   vec3 t2 = cross(neb.xyz, t1);
   vec2 uv = vec2(dot(d, t1), dot(d, t2)) / (cd * neb.w);
   vec3 L = vec3(0.0);
   float Tn = 1.0;
-  const int N = 18;
-  const float DZ = 2.0 / 18.0;
+  const int N = 22;
+  const float DZ = 2.0 / 22.0;
   for (int k = 0; k < N; k++) {
     float z = -1.0 + (float(k) + 0.5) * DZ;
-    vec3 p = vec3(uv, z * 0.8);
+    vec3 p = vec3(uv, z * 0.78);
     float r2 = dot(p, p);
-    float env = exp(-r2 * 2.2);
+    float env = exp(-r2 * 2.05);
     if (env < 0.02) continue;
-    vec3 wp = p * 1.8 + seed;
-    vec3 w = vec3(ocFbm(wp, 4.0), ocFbm(wp + 3.1, 4.0), ocFbm(wp + 7.7, 4.0)) - 0.5;
-    float n = ocFbm(wp * 1.6 + w * 2.4, 5.0);
-    float sheet = clamp(1.0 - abs(n - 0.54) * 9.0, 0.0, 1.0);
-    float cloud = smoothstep(0.42, 0.72, n);
-    float dens = env * (sheet * sheet * 1.3 + cloud * 0.3);
-    float core = exp(-r2 * 6.0);
-    float dust = env * smoothstep(0.56, 0.78, ocFbm(wp * 2.6 + w * 3.0 + 11.0, 4.0)) * step(z, 0.2);
-    vec3 em = H_ALPHA * (mixw.x * dens * smoothstep(0.04, 0.45, r2))
-      + O_III * (mixw.y * core * (0.2 + cloud) * env)
-      + REFLECTION * (mixw.z * (cloud * 0.8 + sheet * 0.4) * env);
+    vec3 wp = p * 1.65 + seed;
+    vec3 w = vec3(ocFbm(wp, 3.0), ocFbm(wp + 3.1, 3.0), ocFbm(wp + 7.7, 3.0)) - 0.5;
+    float n = ocFbm(wp * 1.55 + w * 2.1, 5.0);
+    float ridge = clamp(1.0 - abs(n - 0.53) * 7.5, 0.0, 1.0);
+    float cloud = smoothstep(0.4, 0.74, n);
+    float dens = env * (ridge * ridge * 1.45 + cloud * 0.28);
+    float core = exp(-r2 * 5.2);
+    float dust = env * smoothstep(0.58, 0.8, ocFbm(wp * 2.4 + w * 2.6 + 11.0, 4.0)) * step(z, 0.18);
+    vec3 em = H_ALPHA * (mixw.x * dens * smoothstep(0.03, 0.42, r2))
+      + O_III * (mixw.y * core * (0.28 + cloud * 0.9 + ridge * 0.45) * env)
+      + REFLECTION * (mixw.z * (cloud * 0.75 + ridge * 0.5) * env);
     L += Tn * em * DZ;
-    Tn *= exp(-dust * mixw.w * 10.0 * DZ);
+    Tn *= exp(-dust * mixw.w * 8.5 * DZ);
   }
   T *= Tn;
-  return L * 0.4;
+  return L * 0.44;
 }
 
 vec3 ocGalaxies(vec3 d) {
@@ -234,7 +236,7 @@ varying vec3 vColor;
 void main() {
   vec2 d = gl_PointCoord - 0.5;
   float r2 = dot(d, d) * 16.0;
-  gl_FragColor = vec4(vColor * exp(-r2 * 1.6), 1.0);
+  gl_FragColor = vec4(vColor * exp(-r2 * 2.4), 1.0);
 }`;
 
 const SKY_VERT = /* glsl */ `
@@ -609,6 +611,16 @@ export class Sky {
     }
     L.fillSky.copy(L.ambient[2]!);
     L.fillGround.copy(L.ambient[3]!);
+  }
+
+  /** Baked HDR sky cubemap for real-time metallic reflections on ship hulls. */
+  get cubeTexture(): THREE.CubeTexture {
+    return this.cube.texture;
+  }
+
+  /** 0..1 fade level of the finished sky bake (so hull reflections wait until ready). */
+  get cubeGain(): number {
+    return this.fade * this.fade;
   }
 
   /** 0 hides the whole backdrop (sky, anchor, stars) under the hyperspace jump. */

@@ -84,43 +84,47 @@ ${BLACKBODY_GLSL}
 
 vec2 ocGeo(vec2 s) { return vec2(s.y, 1.5 * s.x * s.x - s.x); }
 
-// Turbulent streaks in co-rotating (angle, radius) space: long along the orbit,
-// fine across it, with slow hot spots riding the flow.
+// Turbulent relativistic magneto-rotational plasma streaks in co-rotating
+// (angle, radius) space: fine sheared filaments, hot plasma knots, and smooth
+// spiral lanes that never read as uniform papery bands.
 float ocStreaks(float a, float r, float seed) {
-  vec3 p = vec3(cos(a) * 1.7, sin(a) * 1.7, r * 1.25 + seed);
-  float n = ocNoise(p * vec3(1.0, 1.0, 2.4)) * 0.6 + ocNoise(p * vec3(2.3, 2.3, 6.0) + 3.1) * 0.4;
-  if (uAQuality > 0.5) n = n * 0.72 + ocNoise(p * vec3(4.7, 4.7, 13.0) + 7.7) * 0.28;
-  float spots = ocNoise(vec3(cos(a) * 0.8, sin(a) * 0.8, r * 0.35 + seed * 0.3));
-  return n * (0.55 + 0.9 * spots);
+  float twist = a + 1.85 * log(max(r, 1.0));
+  vec3 p = vec3(cos(twist) * 1.65, sin(twist) * 1.65, r * 1.35 + seed);
+  float n = ocNoise(p * vec3(1.0, 1.0, 2.8)) * 0.52 + ocNoise(p * vec3(2.4, 2.4, 7.2) + 3.1) * 0.33;
+  if (uAQuality > 0.5) n += ocNoise(p * vec3(5.2, 5.2, 16.0) + 7.7) * 0.15;
+  float filament = pow(clamp(1.0 - abs(n - 0.52) * 3.8, 0.0, 1.0), 1.7);
+  float spots = ocNoise(vec3(cos(a) * 1.1, sin(a) * 1.1, r * 0.42 + seed * 0.3));
+  return mix(n, filament, 0.42) * (0.48 + 1.05 * spots);
 }
 
 // Disk emission at P (local frame, Rs units) seen along toEye; alpha is its opacity.
 vec3 ocDisk(vec3 P, float r, vec3 toEye, out float alpha) {
   float x = uBhRange.x / r;
   // Thin-disk temperature profile, 1 at its peak just outside the inner edge.
-  float prof = pow(x, 0.75) * pow(max(1.0 - sqrt(x), 0.0), 0.25) * 2.05;
+  float prof = pow(x, 0.75) * pow(max(1.0 - sqrt(x), 0.0), 0.25) * 2.08;
   float beta = sqrt(0.5 / max(r - 1.0, 0.5));
   vec3 v = normalize(cross(uBhN, P));
   float gamma = inversesqrt(max(1.0 - beta * beta, 0.05));
   float g = sqrt(max(1.0 - 1.0 / r, 0.0)) / (gamma * (1.0 - beta * dot(v, toEye)));
   // Keplerian shear, cycled over two offset layers so the streaks never wind up.
   float ang = atan(dot(P, uBhB), dot(P, uBhA));
-  float omega = 0.2 * pow(uBhRange.x / r, 1.5);
-  float cyc = uATime / 30.0;
+  float omega = 0.24 * pow(uBhRange.x / r, 1.5);
+  float cyc = uATime / 28.0;
   float w = 1.0 - abs(2.0 * fract(cyc) - 1.0);
-  float tex = ocStreaks(ang - omega * fract(cyc) * 30.0, r, 0.0) * w
-    + ocStreaks(ang - omega * fract(cyc + 0.5) * 30.0, r, 11.0) * (1.0 - w);
-  tex = smoothstep(0.12, 0.95, tex);
-  // Broad ring gaps keep the disk from reading as one flat band.
-  float gaps = 0.55 + 0.45 * smoothstep(0.3, 0.62, ocNoise(vec3(r * 0.85, 1.3, 2.7)));
-  float edge = smoothstep(uBhRange.y, uBhRange.y * 0.5, r) * smoothstep(uBhRange.x * 0.98, uBhRange.x * 1.1, r);
-  alpha = clamp((0.55 + 0.45 * tex) * edge * gaps * 1.2, 0.0, 0.96);
-  float I = uBhGain * pow(prof, 4.0) * pow(g, 3.0) * (0.25 + 1.2 * tex) * gaps;
-  // White-gold at the inner edge, amber mid-disk, dusky orange-red outside;
-  // accretion light reads richer than a bare blackbody through the tone map.
-  vec3 c = ocBlackbody(uBhTemp * mix(0.34, 1.0, prof) * g);
+  float tex = ocStreaks(ang - omega * fract(cyc) * 28.0, r, 0.0) * w
+    + ocStreaks(ang - omega * fract(cyc + 0.5) * 28.0, r, 11.0) * (1.0 - w);
+  tex = smoothstep(0.1, 0.94, tex);
+  // Carved orbital lanes + bright ISCO plasma edge so the disk glows like Gargantua.
+  float gaps = 0.42 + 0.58 * smoothstep(0.28, 0.64, ocNoise(vec3(r * 1.05, 1.3, 2.7)));
+  float isco = exp(-pow((r - uBhRange.x * 1.12) * 1.6, 2.0)) * 0.95;
+  float edge = smoothstep(uBhRange.y, uBhRange.y * 0.48, r) * smoothstep(uBhRange.x * 0.98, uBhRange.x * 1.09, r);
+  alpha = clamp((0.5 + 0.5 * tex + isco * 0.35) * edge * gaps * 1.25, 0.0, 0.97);
+  float I = uBhGain * (pow(prof, 3.8) + isco * 0.42) * pow(g, 3.25) * (0.2 + 1.35 * tex) * gaps;
+  // Relativistic colour ramp: incandescent blue-white on the Doppler-boosted
+  // approaching limb, blazing gold mid-disk, deep fiery crimson receding outer arm.
+  vec3 c = ocBlackbody(uBhTemp * mix(0.32, 1.15, prof + isco * 0.25) * pow(g, 1.15));
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  return max(mix(vec3(l), c, 1.45), 0.0) * I;
+  return max(mix(vec3(l), c, 1.52), 0.0) * I;
 }
 
 vec3 ocBlackHole(vec3 dir, float c, vec2 img, out vec3 skyDir, out float skyT, out float hole) {
@@ -192,12 +196,14 @@ vec3 ocBlackHole(vec3 dir, float c, vec2 img, out vec3 skyDir, out float skyT, o
     }
     captured = !escaped;
   }
-  // Photon ring: the stacked higher-order images at the critical impact
-  // parameter, beamed like the disk.
+  // Photon ring: razor-sharp primary + secondary Einstein ring at critical impact
+  // parameter, relativistically beamed with a faint gravitational halo.
   vec3 pr = normalize(e3 - uBhN * dot(uBhN, e3));
-  float gr = 1.0 / (1.0 - 0.42 * dot(normalize(cross(uBhN, pr)), Z));
-  float ring = exp(-pow((b - ${B_CRIT.toFixed(6)}) * 7.0, 2.0)) + 0.25 * exp(-pow((b - ${B_CRIT.toFixed(6)} * 1.03) * 2.2, 2.0));
-  col += T * ocBlackbody(uBhTemp * 1.05 * gr) * uBhGain * 0.35 * ring * gr * gr * gr;
+  float gr = 1.0 / (1.0 - 0.44 * dot(normalize(cross(uBhN, pr)), Z));
+  float ring = exp(-pow((b - ${B_CRIT.toFixed(6)}) * 11.0, 2.0)) * 1.35
+    + 0.35 * exp(-pow((b - ${B_CRIT.toFixed(6)} * 1.028) * 3.0, 2.0))
+    + 0.08 * exp(-pow((b - ${B_CRIT.toFixed(6)} * 1.08) * 0.9, 2.0));
+  col += T * ocBlackbody(uBhTemp * 1.18 * gr) * uBhGain * 0.42 * ring * gr * gr * gr;
   if (captured) {
     skyT = 0.0;
     hole = T;
@@ -221,32 +227,33 @@ vec3 ocStar(vec2 d, float R, vec2 light, float seed, float spikes, inout float c
   float disc = 1.0 - smoothstep(1.0 - px, 1.0 + px, rho);
   if (disc > 0.0) {
     float mu = sqrt(max(1.0 - rho * rho, 0.0));
-    float limb = 0.28 + 0.72 * pow(mu, 0.55);
+    float limb = 0.22 + 0.78 * pow(mu, 0.62);
     vec3 sp = vec3(d / R, mu);
-    float gran = ocNoise(sp * 30.0 + vec3(seed, 0.0, uATime * 0.05)) * 0.55 + ocNoise(sp * 80.0 + seed) * 0.45;
-    float faculae = smoothstep(0.62, 0.8, ocNoise(sp * 11.0 + seed + 3.0)) * smoothstep(0.5, 0.1, mu);
-    vec3 centre = ocBlackbody(light.x * 1.2);
-    vec3 rim = ocBlackbody(light.x) * vec3(0.5, 0.78, 1.3);
-    float core = exp(-rho * rho * 30.0) * 1.3;
-    col += mix(rim, centre, pow(mu, 0.7)) * light.y * (limb * (0.72 + 0.5 * gran) + faculae * 0.45 + core) * disc;
+    float gran = ocNoise(sp * 26.0 + vec3(seed, 0.0, uATime * 0.04)) * 0.55 + ocNoise(sp * 72.0 + seed - uATime * 0.02) * 0.45;
+    float cells = smoothstep(0.32, 0.72, gran);
+    float faculae = smoothstep(0.6, 0.8, ocNoise(sp * 11.0 + seed + 3.0)) * smoothstep(0.55, 0.08, mu);
+    vec3 centre = ocBlackbody(light.x * 1.25);
+    vec3 rim = ocBlackbody(light.x * 0.92) * vec3(0.42, 0.74, 1.38);
+    float core = exp(-rho * rho * 18.0) * 0.95;
+    col += mix(rim, centre, pow(mu, 0.65)) * light.y * (limb * (0.68 + 0.55 * cells) + faculae * 0.55 + core) * disc;
     cover = max(cover, disc);
   }
   float o = max(rho - 1.0, 0.0);
   float ang = atan(d.y, d.x + 1e-9);
   vec2 cs = vec2(cos(ang), sin(ang));
-  float fil = ocNoise(vec3(cs * 24.0, o * 7.0 - uATime * 0.02 + seed));
-  if (uAQuality > 0.5) fil = fil * 0.6 + ocNoise(vec3(cs * 55.0, o * 14.0 - uATime * 0.035 + seed * 1.7)) * 0.4;
-  float streamers = pow(ocNoise(vec3(cs * 4.0, seed + 9.0)), 3.0) * 2.4;
-  float crown = exp(-o * 16.0) * (0.25 + 1.8 * fil * fil) + exp(-o * 3.5) * streamers * fil * 0.5;
-  float halo = 0.03 * exp(-o * 3.5) + 0.003 * exp(-o * 1.1);
+  float fil = ocNoise(vec3(cs * 18.0, o * 6.0 - uATime * 0.025 + seed));
+  if (uAQuality > 0.5) fil = fil * 0.62 + ocNoise(vec3(cs * 42.0, o * 12.0 - uATime * 0.04 + seed * 1.7)) * 0.38;
+  float streamers = pow(ocNoise(vec3(cs * 3.5, seed + 9.0)), 2.8) * 2.8;
+  float crown = exp(-o * 14.0) * (0.3 + 1.9 * fil * fil) + exp(-o * 3.2) * streamers * fil * 0.55;
+  float halo = 0.055 * exp(-o * 3.0) + 0.008 * exp(-o * 0.95);
   float rays = 0.0;
   for (int k = 0; k < 3; k++) {
     if (float(k) >= spikes * 0.5) break;
     float a = seed + float(k) * 6.2831853 / spikes;
     float perp = abs(dot(d / R, vec2(-sin(a), cos(a))));
-    rays += exp(-perp * perp * 1400.0) * exp(-o * 2.6);
+    rays += exp(-perp * perp * 2200.0) * exp(-o * 2.1);
   }
-  col += ocBlackbody(light.x * 1.05) * light.y * (crown * 0.5 + halo + rays * 0.18) * (1.0 - disc);
+  col += ocBlackbody(light.x * 1.08) * light.y * (crown * 0.58 + halo + rays * 0.24) * (1.0 - disc);
   return col;
 }
 
