@@ -12,11 +12,27 @@ import RiderCard from '../components/hud/RiderCard.js';
 import RouteStrip from '../components/hud/RouteStrip.js';
 import StatusCluster from '../components/hud/StatusCluster.js';
 import WorkoutSidebar from '../components/hud/WorkoutSidebar.js';
+import { previewRideAudio, useRideAudio } from '../game/audio.js';
 import { rawGameProgress } from '../game/director.js';
-import { useAppStore } from '../store.js';
+import { sendWs } from '../lib/ws.js';
+import { useAppStore, type AudioMode, type CameraMode } from '../store.js';
 
 /** How long the transient server-error banner stays up before auto-dismiss. */
 const ERROR_BANNER_MS = 8000;
+const SHORTCUT_TOAST_MS = 2200;
+
+const CAMERA_LABEL: Record<CameraMode, string> = {
+  auto: 'Auto',
+  chase: 'Chase',
+  side: 'Side',
+  wide: 'Wide',
+};
+
+const AUDIO_LABEL: Record<AudioMode, string> = {
+  cues: 'Cues only',
+  full: 'Full FX',
+  muted: 'Muted',
+};
 
 /**
  * Phones (portrait, or landscape with a short viewport) get the remote layout;
@@ -38,26 +54,98 @@ function isPhone(): boolean {
  * Full-screen ride page (the nav is hidden by the router while a session
  * runs). Pure store-driven render: no fetches — everything comes from the
  * WS-fed zustand store.
- *
- * Space game on: the three.js canvas is the whole background (z-0) with a
- * light top-and-bottom scrim, and the DOM HUD layers above it — the flight plan
- * in the top ~11%, the workout sidebar down the left band, rider cards in the
- * bottom ~28%, so the destination stays clear in the upper-middle third. Off:
- * the plain per-rider dashboard. Both modes share the status cluster, the
- * controls tray and the media panel. On a phone both give way to the
- * PhoneRemote layout, which never mounts the canvas.
  */
 export default function RidePage() {
+  useRideAudio();
+
   const session = useAppStore((s) => s.session);
   const lastError = useAppStore((s) => s.lastError);
   const spaceGame = useAppStore((s) => s.spaceGame);
+  const wsStatus = useAppStore((s) => s.wsStatus);
   const [mediaOpen, setMediaOpen] = useState(false);
   const phone = useSyncExternalStore(subscribePhone, isPhone);
   const [errorDismissed, setErrorDismissed] = useState(false);
+  const [shortcutToast, setShortcutToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | null>(null);
   // Destination screen point, written by the renderer hook every frame and
   // read by DestinationMarker's own RAF loop (never React state).
   const destinationPoint = useRef<DestinationPoint | null>(null);
   const lastProgress = useRef(-1);
+
+  const flashToast = useCallback((text: string) => {
+    setShortcutToast(text);
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setShortcutToast(null), SHORTCUT_TOAST_MS);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  // Cockpit keyboard shortcuts (TV wireless keyboard / Mac Mini).
+  useEffect(() => {
+    if (session === null || phone) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target !== null &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+
+      const lead =
+        session.destination !== null
+          ? (session.riders.find((r) => r.riderId === session.destination?.leadRiderId) ?? session.riders[0])
+          : session.riders[0];
+
+      if (event.key === 'v' || event.key === 'V') {
+        useAppStore.getState().cycleCameraMode();
+        const mode = useAppStore.getState().cameraMode;
+        flashToast(`Camera · ${CAMERA_LABEL[mode]}`);
+        return;
+      }
+
+      if (event.key === 'm' || event.key === 'M') {
+        const cur = useAppStore.getState().audioMode;
+        const order: AudioMode[] = ['cues', 'full', 'muted'];
+        const next = order[(order.indexOf(cur) + 1) % order.length] ?? 'cues';
+        useAppStore.getState().setAudioMode(next);
+        previewRideAudio(next, useAppStore.getState().audioVolume);
+        flashToast(`Audio · ${AUDIO_LABEL[next]}`);
+        return;
+      }
+
+      if (wsStatus !== 'open' || lead === undefined) return;
+
+      if (event.code === 'Space' && target?.tagName !== 'BUTTON') {
+        event.preventDefault();
+        if (lead.state === 'paused') {
+          sendWs({ type: 'resume', riderId: lead.riderId });
+          flashToast(`${lead.name} · Resumed`);
+        } else if (lead.state === 'riding') {
+          sendWs({ type: 'pause', riderId: lead.riderId });
+          flashToast(`${lead.name} · Paused`);
+        }
+        return;
+      }
+
+      if (event.key === '[' || event.key === ']') {
+        const delta = event.key === ']' ? 1 : -1;
+        sendWs({ type: 'setBias', riderId: lead.riderId, deltaPct: delta });
+        const nextBias = Math.max(-15, Math.min(15, lead.biasPct + delta));
+        flashToast(`${lead.name} bias · ${nextBias > 0 ? '+' : ''}${nextBias}%`);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [session, phone, wsStatus, flashToast]);
 
   // Re-arm the auto-dismiss timer for every new server error frame.
   useEffect(() => {
@@ -140,6 +228,15 @@ export default function RidePage() {
       <WorkoutSidebar />
       <LegToast />
       <ArrivalCard />
+
+      {shortcutToast !== null && (
+        <div
+          role="status"
+          className="animate-toast-in pointer-events-none absolute left-1/2 top-[13%] z-40 -translate-x-1/2 rounded-full border border-line bg-void/85 px-5 py-1.5 font-display text-sm font-semibold uppercase tracking-[0.1em] text-ink backdrop-blur-md"
+        >
+          {shortcutToast}
+        </div>
+      )}
 
       {riderCount <= 2 && (
         <div data-rider-card-band className="pointer-events-none absolute bottom-[clamp(28px,2.08vw,72px)] left-[clamp(14px,2.08vw,72px)] z-20 w-[clamp(320px,27.08vw,880px)]">

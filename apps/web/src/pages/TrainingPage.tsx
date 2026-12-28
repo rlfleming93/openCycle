@@ -8,6 +8,7 @@ import {
   assignActivities,
   assignPlan,
   deleteAssignment,
+  getGarminPullStatus,
   getTrainingLoad,
   importGarminZip,
   listActivities,
@@ -24,7 +25,7 @@ import {
 
 function tabClass(active: boolean): string {
   return active
-    ? 'rounded-full bg-on/15 px-4 py-1.5 text-sm font-medium text-on'
+    ? 'rounded-full bg-on/15 px-4 py-1.5 text-sm font-medium text-on shadow-[inset_0_0_0_1px_rgb(94_230_168/0.35)]'
     : 'rounded-full px-4 py-1.5 text-sm text-dim hover:bg-ink/5 hover:text-ink';
 }
 
@@ -48,19 +49,22 @@ function formatDuration(totalSeconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-/** Total rides across a template's weeks (every listed day carries a workoutId). */
 function rideCount(template: PlanTemplate): number {
   let count = 0;
-  for (const week of template.weeks) {
-    count += week.days.length;
-  }
+  for (const week of template.weeks) count += week.days.length;
   return count;
+}
+
+function formBadge(form: number): { label: string; className: string } {
+  if (form > 15) return { label: 'Fresh', className: 'border-on/40 bg-on/10 text-on' };
+  if (form >= -10) return { label: 'Optimal', className: 'border-under/40 bg-under/10 text-under' };
+  if (form >= -25) return { label: 'Productive', className: 'border-over/40 bg-over/10 text-over' };
+  return { label: 'Fatigued', className: 'border-danger/40 bg-danger/10 text-danger' };
 }
 
 const inputClass =
   'rounded-[8px] border border-line bg-deep px-3 py-2 text-sm text-ink focus:border-on focus:outline-none';
 
-/** '' = unassigned, otherwise a profile id. */
 const UNASSIGNED = '';
 
 interface AssignForm {
@@ -69,16 +73,9 @@ interface AssignForm {
   startDate: string;
 }
 
-/**
- * Training hub: per-rider load dashboard (Fitness/Fatigue/Form + suggestion),
- * Garmin import (ZIP/FIT upload, Connect history pull, activity assignment),
- * and the plan library (which keeps an all-riders view).
- */
 export default function TrainingPage() {
   const [profiles, setProfiles] = useState<RiderProfile[]>([]);
 
-  // Physiology is per-rider only (ratified): no all-riders tab; the chart
-  // defaults to the first profile.
   const [physioRiderId, setPhysioRiderId] = useState<string | null>(null);
   const physioRider = profiles.find((p) => p.id === physioRiderId) ?? profiles[0] ?? null;
 
@@ -87,7 +84,6 @@ export default function TrainingPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
 
-  // Plan library keeps an all-riders tab alongside the per-rider ones.
   const [filter, setFilter] = useState('all');
   const [plans, setPlans] = useState<PlanTemplate[]>([]);
   const [assignments, setAssignments] = useState<PlanAssignment[]>([]);
@@ -98,19 +94,16 @@ export default function TrainingPage() {
   const [assignError, setAssignError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  // Garmin import card.
   const [importRiderId, setImportRiderId] = useState(UNASSIGNED);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
 
-  // Garmin Connect history pull.
   const [pullingRiderId, setPullingRiderId] = useState<string | null>(null);
   const [pullError, setPullError] = useState<string | null>(null);
   const [pullMessage, setPullMessage] = useState<string | null>(null);
 
-  // Imported activities list + bulk assignment.
   const [activities, setActivities] = useState<ActivityListItem[]>([]);
   const [activitiesError, setActivitiesError] = useState<string | null>(null);
   const [activitiesAttempt, setActivitiesAttempt] = useState(0);
@@ -196,11 +189,52 @@ export default function TrainingPage() {
     };
   }, [activitiesAttempt]);
 
+  // Poll Garmin pull status while a rider's pull is running.
+  useEffect(() => {
+    if (pullingRiderId === null) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const status = await getGarminPullStatus(pullingRiderId);
+        if (cancelled) return;
+        if (status.state === 'done') {
+          setPullingRiderId(null);
+          setPullMessage(
+            `Pull complete — imported ${status.imported ?? 0}, skipped ${status.skipped ?? 0} existing.`,
+          );
+          setActivitiesAttempt((n) => n + 1);
+          setLoadAttempt((n) => n + 1);
+        } else if (status.state === 'failed') {
+          setPullingRiderId(null);
+          setPullMessage(null);
+          setPullError(status.error ?? 'Garmin history pull failed.');
+        }
+      } catch {
+        // transient poll error; try again next tick
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [pullingRiderId]);
+
   const riderNameById = useMemo(() => {
     const map = new Map<string, string>();
     for (const profile of profiles) map.set(profile.id, profile.name);
     return map;
   }, [profiles]);
+
+  const latestMetrics = useMemo(() => {
+    if (load === null || load.days.length === 0) return null;
+    const i = load.days.length - 1;
+    const fitness = load.fitness[i] ?? 0;
+    const fatigue = load.fatigue[i] ?? 0;
+    const form = load.form[i] ?? 0;
+    const fitnessDelta = fitness - (i >= 7 ? (load.fitness[i - 7] ?? 0) : 0);
+    return { fitness, fatigue, form, fitnessDelta };
+  }, [load]);
 
   function openAssign(templateId: string) {
     setAssignError(null);
@@ -229,7 +263,7 @@ export default function TrainingPage() {
   }
 
   async function handleDelete(assignment: PlanAssignment) {
-    if (!window.confirm(`Delete this plan assignment?`)) return;
+    if (!window.confirm('Delete this plan assignment?')) return;
     setDeletingId(assignment.id);
     setPlansError(null);
     try {
@@ -253,7 +287,6 @@ export default function TrainingPage() {
       const result = await importGarminZip(importRiderId === UNASSIGNED ? null : importRiderId, importFile);
       setImportResult(result);
       setActivitiesAttempt((n) => n + 1);
-      // Imported activities may carry trainingLoad; refresh the charted rider's curve.
       setLoadAttempt((n) => n + 1);
       form.reset();
       setImportFile(null);
@@ -269,31 +302,22 @@ export default function TrainingPage() {
   }
 
   async function handlePull(riderId: string) {
-    setPullingRiderId(riderId);
     setPullError(null);
-    setPullMessage(null);
+    setPullMessage('Pulling recent activities from Garmin Connect…');
     try {
       await pullGarmin(riderId);
-      setPullMessage('Pull started — activities appear as they land.');
-      // The pull is async server-side; give it 30 s before refreshing the list.
-      window.setTimeout(() => setActivitiesAttempt((n) => n + 1), 30_000);
-      // Pulled activities land under the rider and may carry load; refresh the curve now.
-      setLoadAttempt((n) => n + 1);
+      setPullingRiderId(riderId);
     } catch (err) {
+      setPullMessage(null);
       setPullError(err instanceof Error ? err.message : 'Failed to start the pull.');
-    } finally {
-      setPullingRiderId(null);
     }
   }
 
   function toggleSelected(id: string) {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   }
@@ -305,7 +329,6 @@ export default function TrainingPage() {
     try {
       await assignActivities(assignRiderId === UNASSIGNED ? null : assignRiderId, [...selectedIds]);
       setActivitiesAttempt((n) => n + 1);
-      // Assigned activities now count toward the rider's load; refresh the curve.
       setLoadAttempt((n) => n + 1);
     } catch (err) {
       setAssignActivitiesError(err instanceof Error ? err.message : 'Failed to assign activities.');
@@ -315,12 +338,14 @@ export default function TrainingPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl px-6 py-8">
-      <h1 className="font-display text-3xl font-semibold uppercase tracking-[0.06em] text-ink">Training</h1>
+    <div className="mx-auto max-w-6xl animate-page-in px-6 py-8">
+      <h1 className="font-display text-4xl font-bold uppercase tracking-[0.06em] text-ink">Training</h1>
 
       <section className="mt-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-display text-xl font-semibold uppercase tracking-[0.06em] text-ink">Fitness · Fatigue · Form</h2>
+          <h2 className="font-display text-xl font-semibold uppercase tracking-[0.06em] text-ink">
+            Fitness · Fatigue · Form
+          </h2>
           {profiles.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {profiles.map((profile) => (
@@ -356,8 +381,45 @@ export default function TrainingPage() {
 
             {load !== null && (
               <div className="mt-4 space-y-4">
+                {latestMetrics !== null && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="oc-card rounded-[14px] px-5 py-4">
+                      <p className="text-xs uppercase tracking-wider text-dim">Fitness (CTL)</p>
+                      <p className="mt-1 font-display text-3xl font-bold text-on tabular-nums">
+                        {latestMetrics.fitness.toFixed(0)}
+                        <span className="ml-2 text-sm font-normal text-dim">
+                          {latestMetrics.fitnessDelta >= 0 ? '+' : ''}
+                          {latestMetrics.fitnessDelta.toFixed(1)} 7d
+                        </span>
+                      </p>
+                    </div>
+                    <div className="oc-card rounded-[14px] px-5 py-4">
+                      <p className="text-xs uppercase tracking-wider text-dim">Fatigue (ATL)</p>
+                      <p className="mt-1 font-display text-3xl font-bold text-danger tabular-nums">
+                        {latestMetrics.fatigue.toFixed(0)}
+                      </p>
+                    </div>
+                    <div className="oc-card rounded-[14px] px-5 py-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs uppercase tracking-wider text-dim">Form (TSB)</p>
+                        <span
+                          className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${formBadge(latestMetrics.form).className}`}
+                        >
+                          {formBadge(latestMetrics.form).label}
+                        </span>
+                      </div>
+                      <p className="mt-1 font-display text-3xl font-bold text-under tabular-nums">
+                        {Math.round(latestMetrics.form) > 0 ? '+' : ''}
+                        {Math.round(latestMetrics.form) === 0 ? 0 : Math.round(latestMetrics.form)}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <SuggestionBanner load={load} />
-                <LoadChart load={load} />
+                <div className="oc-card rounded-[16px] p-4">
+                  <LoadChart load={load} />
+                </div>
               </div>
             )}
             {loadLoading && load === null && <p className="mt-4 text-dim">Loading training data…</p>}
@@ -366,12 +428,40 @@ export default function TrainingPage() {
       </section>
 
       <section className="mt-10">
-        <h2 className="font-display text-xl font-semibold uppercase tracking-[0.06em] text-ink">Garmin import</h2>
+        <h2 className="font-display text-xl font-semibold uppercase tracking-[0.06em] text-ink">Garmin Sync & Import</h2>
 
-        <div className="mt-4 rounded-[14px] border border-line bg-panel p-5">
+        <div className="oc-card mt-4 rounded-[14px] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-sm font-semibold uppercase tracking-[0.06em] text-ink">
+                Pull recent activities from Garmin Connect
+              </h3>
+              <p className="mt-0.5 text-xs text-dim">
+                Imports outdoor rides and runs into your training load chart.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {profiles.map((profile) => (
+                <button
+                  key={profile.id}
+                  type="button"
+                  onClick={() => void handlePull(profile.id)}
+                  disabled={pullingRiderId !== null}
+                  className="rounded-[8px] border border-line bg-deep/80 px-3.5 py-1.5 text-sm text-ink/90 hover:border-on/50 hover:text-on disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {pullingRiderId === profile.id ? 'Pulling…' : `Pull ${profile.name}`}
+                </button>
+              ))}
+            </div>
+          </div>
+          {pullError !== null && <p className="mt-3 text-sm text-danger">{pullError}</p>}
+          {pullMessage !== null && <p className="mt-3 text-sm text-on">{pullMessage}</p>}
+        </div>
+
+        <div className="oc-card mt-4 rounded-[14px] p-5">
           <form onSubmit={(e) => void handleImport(e)} className="flex flex-wrap items-end gap-3">
             <label className="block">
-              <span className="mb-1 block text-sm text-dim">Import to rider</span>
+              <span className="mb-1 block text-xs uppercase tracking-wider text-dim">Import to rider</span>
               <select
                 className={inputClass}
                 value={importRiderId}
@@ -386,7 +476,9 @@ export default function TrainingPage() {
               </select>
             </label>
             <label className="block">
-              <span className="mb-1 block text-sm text-dim">Garmin export ZIP or FIT file</span>
+              <span className="mb-1 block text-xs uppercase tracking-wider text-dim">
+                Garmin export ZIP or FIT file
+              </span>
               <input
                 type="file"
                 accept=".zip,.fit"
@@ -397,7 +489,7 @@ export default function TrainingPage() {
             <button
               type="submit"
               disabled={importing || importFile === null}
-              className="rounded-[8px] bg-on px-4 py-2 text-sm font-medium text-void hover:bg-on/85 disabled:cursor-not-allowed disabled:opacity-40"
+              className="rounded-[8px] bg-on px-4 py-2 text-sm font-semibold text-void hover:bg-on/85 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {importing ? 'Importing…' : 'Import'}
             </button>
@@ -419,35 +511,11 @@ export default function TrainingPage() {
           )}
         </div>
 
-        <div className="mt-4 rounded-[14px] border border-line bg-panel p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="font-display text-sm font-medium uppercase tracking-[0.06em] text-ink">Pull recent from Garmin Connect</h3>
-              <p className="mt-0.5 text-xs text-dim">
-                Fetches recent activities for the rider's account; new activities appear as they land.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {profiles.map((profile) => (
-                <button
-                  key={profile.id}
-                  type="button"
-                  onClick={() => void handlePull(profile.id)}
-                  disabled={pullingRiderId !== null}
-                  className="rounded-[8px] border border-line px-3 py-1.5 text-sm text-ink/90 hover:bg-ink/10 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {pullingRiderId === profile.id ? 'Pulling…' : `Pull ${profile.name}`}
-                </button>
-              ))}
-            </div>
-          </div>
-          {pullError !== null && <p className="mt-3 text-sm text-danger">{pullError}</p>}
-          {pullMessage !== null && <p className="mt-3 text-sm text-on">{pullMessage}</p>}
-        </div>
-
         <div className="mt-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="font-display text-base font-semibold uppercase tracking-[0.06em] text-ink">Imported activities</h3>
+            <h3 className="font-display text-base font-semibold uppercase tracking-[0.06em] text-ink">
+              Imported Activities
+            </h3>
             <div className="flex flex-wrap items-center gap-2">
               <select
                 className={inputClass}
@@ -466,7 +534,7 @@ export default function TrainingPage() {
                 type="button"
                 onClick={() => void handleAssignActivities()}
                 disabled={assigningActivities || selectedIds.size === 0}
-                className="rounded-[8px] bg-on px-4 py-2 text-sm font-medium text-void hover:bg-on/85 disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-[8px] bg-on px-4 py-2 text-sm font-semibold text-void hover:bg-on/85 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {assigningActivities ? 'Assigning…' : `Assign ${selectedIds.size} selected`}
               </button>
@@ -485,14 +553,12 @@ export default function TrainingPage() {
               </button>
             </div>
           ) : activities.length === 0 ? (
-            <p className="mt-3 rounded-[14px] border border-dashed border-line bg-panel p-6 text-center text-sm text-dim">
-              No imported activities yet.
-            </p>
+            <p className="oc-card mt-3 rounded-[14px] p-6 text-center text-sm text-dim">No imported activities yet.</p>
           ) : (
-            <div className="mt-3 overflow-x-auto rounded-[14px] border border-line">
+            <div className="oc-card mt-3 overflow-x-auto rounded-[14px]">
               <table className="w-full text-left text-sm">
                 <thead>
-                  <tr className="text-xs uppercase tracking-wider text-dim">
+                  <tr className="border-b border-line text-xs uppercase tracking-wider text-dim">
                     <th className="w-10 px-4 py-3" />
                     <th className="py-3 pr-4">Date</th>
                     <th className="py-3 pr-4">Name</th>
@@ -503,7 +569,7 @@ export default function TrainingPage() {
                 </thead>
                 <tbody>
                   {activities.map((activity) => (
-                    <tr key={activity.id} className="border-t border-line">
+                    <tr key={activity.id} className="border-t border-line/70">
                       <td className="px-4 py-2.5">
                         <input
                           type="checkbox"
@@ -518,7 +584,7 @@ export default function TrainingPage() {
                       <td className="py-2.5 pr-4 text-dim">{activity.sport ?? '—'}</td>
                       <td className="py-2.5 pr-4 tabular-nums text-ink/90">{formatDuration(activity.durationS)}</td>
                       <td className="py-2.5 pr-4 text-dim">
-                        {activity.riderId === null ? 'Unassigned' : riderNameById.get(activity.riderId) ?? 'Unknown rider'}
+                        {activity.riderId === null ? 'Unassigned' : (riderNameById.get(activity.riderId) ?? 'Unknown rider')}
                       </td>
                     </tr>
                   ))}
@@ -531,7 +597,7 @@ export default function TrainingPage() {
 
       <section className="mt-10">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-display text-xl font-semibold uppercase tracking-[0.06em] text-ink">Plan library</h2>
+          <h2 className="font-display text-xl font-semibold uppercase tracking-[0.06em] text-ink">Plan Library</h2>
           <div className="flex flex-wrap gap-2">
             <button type="button" className={tabClass(filter === 'all')} onClick={() => setFilter('all')}>
               All riders
@@ -562,7 +628,7 @@ export default function TrainingPage() {
         )}
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           {plans.map((plan) => (
-            <div key={plan.id} className="rounded-[14px] border border-line bg-panel p-5">
+            <div key={plan.id} className="oc-card rounded-[14px] p-5">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h3 className="font-semibold text-ink">{plan.name}</h3>
@@ -575,7 +641,7 @@ export default function TrainingPage() {
                     type="button"
                     onClick={() => openAssign(plan.id)}
                     disabled={profiles.length === 0}
-                    className="shrink-0 rounded-[8px] bg-on px-3 py-1.5 text-sm font-medium text-void hover:bg-on/85 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="shrink-0 rounded-[8px] bg-on px-3 py-1.5 text-sm font-semibold text-void hover:bg-on/85 disabled:cursor-not-allowed disabled:opacity-40"
                     title={profiles.length === 0 ? 'Create a profile first' : undefined}
                   >
                     Assign
@@ -615,7 +681,7 @@ export default function TrainingPage() {
                     <button
                       type="submit"
                       disabled={assigning.riderId === '' || assigning.startDate === ''}
-                      className="rounded-[8px] bg-on px-4 py-2 text-sm font-medium text-void hover:bg-on/85 disabled:opacity-50"
+                      className="rounded-[8px] bg-on px-4 py-2 text-sm font-semibold text-void hover:bg-on/85 disabled:opacity-50"
                     >
                       Assign plan
                     </button>
@@ -636,7 +702,7 @@ export default function TrainingPage() {
 
       <section className="mt-10">
         <h2 className="font-display text-xl font-semibold uppercase tracking-[0.06em] text-ink">
-          {filter === 'all' ? 'Your plans' : `${riderNameById.get(filter) ?? 'Rider'}'s plans`}
+          {filter === 'all' ? 'Your Plans' : `${riderNameById.get(filter) ?? 'Rider'}'s Plans`}
         </h2>
         <div className="mt-4">
           <PlanCalendar

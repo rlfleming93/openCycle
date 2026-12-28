@@ -39,9 +39,10 @@ export function suggest(load: TrainingLoadResponse): Suggestion {
   if (form > FORM_RAMP_THRESHOLD && fitnessDelta < 1) {
     return { tone: 'ramp', text: 'You are fresh — time to add load' };
   }
+  const fmtInt = (n: number) => String(Math.round(n) === 0 ? 0 : Math.round(n));
   return {
     tone: 'neutral',
-    text: `Fitness ${fitness.toFixed(0)} · Fatigue ${fatigue.toFixed(0)} · Form ${form.toFixed(0)} — steady progress`,
+    text: `Fitness ${fmtInt(fitness)} · Fatigue ${fmtInt(fatigue)} · Form ${fmtInt(form)} — steady progress`,
   };
 }
 

@@ -42,6 +42,7 @@ interface FormValues {
   restingHr: string;
   maxHr: string;
   garminEmail: string;
+  garminAutoUpload: boolean;
   trainerId: string;
   hrmId: string;
 }
@@ -59,6 +60,7 @@ function initialValues(initial: RiderProfile | undefined, devices: ListedDevice[
     restingHr: initial?.restingHr === undefined ? '' : String(initial.restingHr),
     maxHr: initial?.maxHr === undefined ? '' : String(initial.maxHr),
     garminEmail: initial?.garmin?.email ?? '',
+    garminAutoUpload: initial?.garmin?.autoUpload ?? true,
     trainerId:
       initial === undefined
         ? ''
@@ -81,7 +83,9 @@ function validate(values: FormValues): ValidationResult {
     weightKg: values.weightUnit === 'lb' ? Math.round(weight * KG_PER_LB * 10) / 10 : weight,
     ...(values.restingHr.trim() === '' ? {} : { restingHr: Number(values.restingHr) }),
     ...(values.maxHr.trim() === '' ? {} : { maxHr: Number(values.maxHr) }),
-    ...(values.garminEmail.trim() === '' ? {} : { garmin: { email: values.garminEmail.trim() } }),
+    ...(values.garminEmail.trim() === ''
+      ? {}
+      : { garmin: { email: values.garminEmail.trim(), autoUpload: values.garminAutoUpload } }),
   };
   const parsed = ProfileInputSchema.safeParse(candidate);
   if (parsed.success) return { ok: true, value: parsed.data };
@@ -105,7 +109,7 @@ export default function ProfileForm({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  function setField(field: keyof FormValues, value: string) {
+  function setField<K extends keyof FormValues>(field: K, value: FormValues[K]) {
     setValues((v) => ({ ...v, [field]: value }));
   }
 
@@ -150,17 +154,11 @@ export default function ProfileForm({
       setError(result.error);
       return;
     }
-    // The form has no auto-upload switch; keep the saved setting while the Garmin email stays.
-    const autoUpload = initial?.garmin?.autoUpload;
-    const value =
-      autoUpload !== undefined && result.value.garmin !== undefined
-        ? { ...result.value, garmin: { ...result.value.garmin, autoUpload } }
-        : result.value;
     setSubmitting(true);
     try {
       const existing = initial ?? createdProfile;
       const saved =
-        existing === null ? await createProfile(value) : await updateProfile(existing.id, value);
+        existing === null ? await createProfile(result.value) : await updateProfile(existing.id, result.value);
       if (initial === undefined && createdProfile === null) setCreatedProfile(saved);
       await saveDeviceAssignments(saved.id);
       onSaved(saved);
@@ -169,6 +167,15 @@ export default function ProfileForm({
       setSubmitting(false);
     }
   }
+
+  const weightKgNum =
+    values.weight.trim() !== '' && Number.isFinite(Number(values.weight))
+      ? values.weightUnit === 'lb'
+        ? Number(values.weight) * KG_PER_LB
+        : Number(values.weight)
+      : null;
+  const ftpNum = values.ftpW.trim() !== '' && Number.isFinite(Number(values.ftpW)) ? Number(values.ftpW) : null;
+  const wPerKg = weightKgNum !== null && weightKgNum > 0 && ftpNum !== null && ftpNum > 0 ? ftpNum / weightKgNum : null;
 
   return (
     <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
@@ -183,7 +190,14 @@ export default function ProfileForm({
           />
         </label>
         <label className="block">
-          <span className="mb-1 block text-sm text-dim">FTP (W)</span>
+          <span className="mb-1 flex items-center justify-between text-sm text-dim">
+            <span>FTP (W)</span>
+            {wPerKg !== null && (
+              <span className="font-display text-xs uppercase tracking-[0.06em] text-on tabular-nums">
+                {wPerKg.toFixed(2)} W/kg
+              </span>
+            )}
+          </span>
           <input
             className={inputClass}
             type="number"
@@ -295,6 +309,20 @@ export default function ProfileForm({
                 placeholder="rider@example.com"
               />
             </label>
+            {values.garminEmail.trim() !== '' && (
+              <label className="flex cursor-pointer items-center gap-3 self-end rounded-[10px] border border-line bg-deep/70 px-3.5 py-2.5 sm:col-span-2">
+                <input
+                  type="checkbox"
+                  checked={values.garminAutoUpload}
+                  onChange={(e) => setField('garminAutoUpload', e.target.checked)}
+                  className="h-4 w-4 accent-[var(--color-on)]"
+                />
+                <span className="text-sm text-ink">
+                  Auto-upload finished rides to Garmin Connect
+                  <span className="ml-2 text-xs text-dim">(Strava syncs downstream automatically)</span>
+                </span>
+              </label>
+            )}
           </>
         )}
       </div>

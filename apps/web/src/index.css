@@ -1,35 +1,35 @@
 @import 'tailwindcss';
 
 /*
- * Expedition design tokens. The ride HUD and every page share this palette:
- * void/deep/panel surfaces, line hairlines, ink/dim type, and four state
- * colors (on / under / over / danger) that always travel with text or shape —
- * color never carries state alone.
+ * openCycle Obsidian Expedition tokens (aligned with PRISM RIDGE craft):
+ * obsidian ground, elevated glass surfaces with specular top hairlines,
+ * crisp porcelain ink, and four semantic effort colors that always pair with
+ * text or glyphs so color never carries state alone.
  */
 @theme {
   --font-display: 'Barlow Condensed', ui-sans-serif, system-ui, sans-serif;
   --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
 
-  --color-void: #02040a;
-  --color-deep: #070b14;
-  --color-panel: rgb(10 16 28 / 0.62);
-  --color-line: rgb(170 200 255 / 0.16);
-  --color-ink: #e8eef8;
-  --color-dim: #8b97ad;
+  --color-void: #05070c;
+  --color-deep: #0b0f19;
+  --color-panel: rgb(13 19 32 / 0.72);
+  --color-line: rgb(180 208 255 / 0.14);
+  --color-ink: #eef2f9;
+  --color-dim: #8c98b0;
   --color-on: #5ee6a8;
   --color-under: #7fb2ff;
   --color-over: #ffb35c;
   --color-danger: #ff6b6b;
 
-  /* The two authored moments: an arrival card that settles into place and a
-     toast that drops in. Both start from an already-visible default. */
+  /* Authored micro-motion for arrival cards, toasts and page reveals. */
   --animate-arrival-in: arrival-in 700ms cubic-bezier(0.16, 1, 0.3, 1) both;
   --animate-toast-in: toast-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  --animate-page-in: page-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
 
   @keyframes arrival-in {
     from {
       opacity: 0;
-      transform: translate(-50%, -50%) scale(0.97);
+      transform: translate(-50%, -50%) scale(0.96);
     }
     to {
       opacity: 1;
@@ -41,6 +41,17 @@
     from {
       opacity: 0;
       transform: translateY(-6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes page-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
     }
     to {
       opacity: 1;
@@ -71,6 +82,10 @@
   html,
   body {
     @apply bg-void font-sans text-ink antialiased;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -12%, rgb(74 141 255 / 0.08), transparent 65%),
+      radial-gradient(ellipse 55% 40% at 88% 8%, rgb(94 230 168 / 0.045), transparent 60%);
+    background-attachment: fixed;
   }
 
   /* Browser surfaces belong to the palette too. */
@@ -81,7 +96,7 @@
 
   :root {
     caret-color: var(--color-on);
-    scrollbar-color: rgb(170 200 255 / 0.22) transparent;
+    scrollbar-color: rgb(180 208 255 / 0.22) transparent;
     scrollbar-width: thin;
   }
 
@@ -100,4 +115,18 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Obsidian elevated panel with crisp top specular catch-light. */
+.oc-card {
+  background: linear-gradient(180deg, rgb(18 25 42 / 0.78), rgb(11 16 28 / 0.76));
+  border: 1px solid rgb(180 208 255 / 0.14);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.06),
+    0 12px 32px -16px rgb(0 0 0 / 0.75);
+}
+
+/* Subtle prism accent strip used exclusively for active states / live beacons. */
+.oc-prism-bar {
+  background: linear-gradient(90deg, #5ee6a8, #7fb2ff, #a78bfa, #ffb35c);
 }

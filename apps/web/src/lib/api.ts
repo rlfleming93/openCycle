@@ -3,9 +3,12 @@ import type {
   AdapterState,
   DeviceInfo,
   GarminLoginStatus,
+  Leg,
+  LegKind,
   RiderProfile,
   RiderStart,
   SessionSnapshot,
+  Workout,
 } from '@opencycle/shared';
 
 import { useAppStore } from '../store.js';
@@ -22,12 +25,31 @@ export interface ListedDevice extends DeviceInfo {
 
 export type WorkoutSource = 'library' | 'import';
 
+export interface WorkoutPreviewBar {
+  kind: LegKind;
+  durationS: number;
+  startPct: number;
+  endPct: number;
+}
+
 export interface WorkoutListItem {
   id: string;
   name: string;
   description: string;
   tags: string[];
   source: WorkoutSource;
+  durationS: number;
+  estimatedIf: number;
+  estimatedTss: number;
+  bars: WorkoutPreviewBar[];
+}
+
+export interface WorkoutDetail extends Workout {
+  legs: Leg[];
+  durationS: number;
+  estimatedIf: number;
+  estimatedTss: number;
+  bars: WorkoutPreviewBar[];
 }
 
 /** Garmin upload lifecycle as served on rides rows and /upload-status. */
@@ -114,6 +136,10 @@ export function listWorkouts(): Promise<WorkoutListItem[]> {
   return request('/api/workouts');
 }
 
+export function getWorkout(id: string): Promise<WorkoutDetail> {
+  return request(`/api/workouts/${encodeURIComponent(id)}`);
+}
+
 export function importZwo(xml: string): Promise<WorkoutListItem> {
   return request('/api/workouts/import', {
     method: 'POST',
@@ -146,6 +172,11 @@ export function listRideSamples(rideId: string): Promise<RideSample[]> {
 /** Download URL for a ride's FIT file. */
 export function fitUrl(rideId: string): string {
   return `/api/rides/${encodeURIComponent(rideId)}/fit`;
+}
+
+/** Delete a finalized ride, its samples, and its FIT file. */
+export function deleteRide(rideId: string): Promise<void> {
+  return request(`/api/rides/${encodeURIComponent(rideId)}`, { method: 'DELETE' });
 }
 
 export async function startSession(riders: RiderStart[]): Promise<SessionSnapshot> {
@@ -193,6 +224,31 @@ export async function startGarminLogin(
 export async function getGarminLogin(riderId: string): Promise<GarminLoginStatus> {
   const body = await request<unknown>(`/api/garmin/login/${encodeURIComponent(riderId)}`);
   return GarminLoginStatusSchema.parse(body);
+}
+
+export function disconnectGarmin(riderId: string): Promise<void> {
+  return request(`/api/garmin/login/${encodeURIComponent(riderId)}`, { method: 'DELETE' });
+}
+
+export async function testGarminLogin(riderId: string): Promise<GarminLoginStatus> {
+  const body = await request<unknown>(`/api/garmin/test/${encodeURIComponent(riderId)}`, { method: 'POST' });
+  return GarminLoginStatusSchema.parse(body);
+}
+
+export function uploadPendingGarmin(riderId: string): Promise<{ queued: number }> {
+  return request(`/api/garmin/upload-pending/${encodeURIComponent(riderId)}`, { method: 'POST' });
+}
+
+export interface GarminPullStatus {
+  state: 'idle' | 'running' | 'done' | 'failed';
+  imported?: number;
+  skipped?: number;
+  error?: string;
+  updatedAt: number;
+}
+
+export function getGarminPullStatus(riderId: string): Promise<GarminPullStatus> {
+  return request(`/api/garmin/pull/${encodeURIComponent(riderId)}/status`);
 }
 
 /** Result of a Garmin ZIP/FIT import as served by POST /api/garmin/import-zip. */
