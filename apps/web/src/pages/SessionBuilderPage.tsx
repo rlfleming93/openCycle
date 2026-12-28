@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { Link, useNavigate } from 'react-router-dom';
 
-import type { DeviceInfo, GarminLoginStatus, RiderProfile, RiderStart } from '@opencycle/shared';
+import type { DeviceInfo, DeviceSample, GarminLoginStatus, RiderProfile, RiderStart } from '@opencycle/shared';
 
 import { previewRideAudio } from '../game/audio.js';
 import { fmtDurationShort, zoneColorHex } from '../lib/analytics.js';
@@ -63,38 +63,65 @@ const selectClass =
   'w-full rounded-[8px] border border-line bg-deep px-3 py-2 text-sm text-ink focus:border-on focus:outline-none';
 
 function DeviceStatusChip({
+  kind,
   deviceId,
   status,
   message,
+  sample,
 }: {
+  kind: 'trainer' | 'hrm';
   deviceId: string;
   status: string | undefined;
   message: string | undefined;
+  sample: DeviceSample | undefined;
 }) {
   if (deviceId === '') return null;
   const connected = status === 'connected' || status === 'controlAcquired';
   const connecting = status === 'connecting';
   const failed = status === 'disconnected' || status === 'error' || status === 'controlLost';
+  const prefix = kind === 'hrm' ? '♥ HRM' : 'Trainer';
+  const liveReadout =
+    connected && sample !== undefined
+      ? kind === 'hrm' && sample.hrBpm !== undefined
+        ? `${Math.round(sample.hrBpm)} bpm`
+        : kind === 'trainer' && sample.powerW !== undefined
+          ? `${Math.round(sample.powerW)} W`
+          : null
+      : null;
+
   const label = connected
-    ? 'Connected'
+    ? liveReadout !== null
+      ? `${prefix} · ${liveReadout}`
+      : `${prefix} connected`
     : connecting
-      ? (message ?? 'Connecting')
+      ? `${prefix} · ${message ?? 'Connecting…'}`
       : failed
-        ? (message ?? (status === 'error' ? 'Error' : 'Disconnected'))
-        : (message ?? 'Wake by pedaling');
+        ? `${prefix} · ${message ?? (status === 'error' ? 'Error' : 'Disconnected')}`
+        : `${prefix} · ${message ?? (kind === 'hrm' ? 'Standby' : 'Wake by pedaling')}`;
+
   const className = connected
-    ? 'border-on/40 bg-on/10 text-on'
+    ? 'border-on/50 bg-on/15 text-on font-medium'
     : connecting
-      ? 'border-under/40 bg-under/10 text-under'
+      ? 'border-under/45 bg-under/12 text-under'
       : failed
-        ? 'border-danger/40 bg-danger/10 text-danger'
+        ? 'border-danger/45 bg-danger/12 text-danger'
         : 'border-line bg-deep/80 text-dim';
+
   return (
-    <span aria-live="polite" className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] ${className}`}>
+    <span
+      aria-live="polite"
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs tabular-nums ${className}`}
+    >
       <span
         aria-hidden="true"
         className={`h-1.5 w-1.5 rounded-full ${
-          connected ? 'bg-on' : connecting ? 'animate-pulse bg-under' : failed ? 'bg-danger' : 'bg-dim/60'
+          connected
+            ? 'bg-on shadow-[0_0_6px_rgb(94_230_168/0.8)]'
+            : connecting
+              ? 'animate-pulse bg-under'
+              : failed
+                ? 'bg-danger'
+                : 'bg-dim/55'
         }`}
       />
       {label}
@@ -208,6 +235,7 @@ export default function SessionBuilderPage() {
   const audioVolume = useAppStore((s) => s.audioVolume);
   const deviceStatus = useAppStore((s) => s.deviceStatus);
   const deviceStatusMessage = useAppStore((s) => s.deviceStatusMessage);
+  const deviceSamples = useAppStore((s) => s.deviceSamples);
 
   const [profiles, setProfiles] = useState<RiderProfile[]>([]);
   const [devices, setDevices] = useState<ListedDevice[]>([]);
@@ -491,10 +519,14 @@ export default function SessionBuilderPage() {
               const accent = identityColor(idx);
               const assignedTrainer = trainers.find((t) => t.riderId === profile.id);
               const assignedHrm = hrms.find((h) => h.riderId === profile.id);
-              const trainerConnected =
-                assignedTrainer !== undefined &&
-                (deviceStatus[assignedTrainer.id] === 'connected' ||
-                  deviceStatus[assignedTrainer.id] === 'controlAcquired');
+              const trainerStatus = assignedTrainer !== undefined ? deviceStatus[assignedTrainer.id] : undefined;
+              const trainerConnected = trainerStatus === 'connected' || trainerStatus === 'controlAcquired';
+              const trainerSample = assignedTrainer !== undefined ? deviceSamples[assignedTrainer.id] : undefined;
+              const hrmStatus = assignedHrm !== undefined ? deviceStatus[assignedHrm.id] : undefined;
+              const hrmConnected = hrmStatus === 'connected';
+              const hrmConnecting = hrmStatus === 'connecting';
+              const hrmFailed = hrmStatus === 'disconnected' || hrmStatus === 'error';
+              const hrmSample = assignedHrm !== undefined ? deviceSamples[assignedHrm.id] : undefined;
               const garminStatus = garminByRider[profile.id];
 
               return (
@@ -546,12 +578,23 @@ export default function SessionBuilderPage() {
                   </div>
                   <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] text-dim">
                     {assignedTrainer !== undefined ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-line/80 bg-deep px-2 py-0.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums ${
+                          trainerConnected
+                            ? 'border-on/40 bg-on/10 text-on'
+                            : 'border-line/80 bg-deep text-dim'
+                        }`}
+                      >
                         <span
                           aria-hidden="true"
-                          className={`h-1.5 w-1.5 rounded-full ${trainerConnected ? 'bg-on' : 'bg-dim/60'}`}
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            trainerConnected ? 'bg-on shadow-[0_0_5px_rgb(94_230_168/0.8)]' : 'bg-dim/60'
+                          }`}
                         />
                         {assignedTrainer.name}
+                        {trainerConnected && trainerSample?.powerW !== undefined
+                          ? ` · ${Math.round(trainerSample.powerW)} W`
+                          : ''}
                       </span>
                     ) : (
                       <span className="rounded-full border border-over/35 bg-over/10 px-2 py-0.5 text-over">
@@ -559,8 +602,40 @@ export default function SessionBuilderPage() {
                       </span>
                     )}
                     {assignedHrm !== undefined && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-line/80 bg-deep px-2 py-0.5">
-                        {assignedHrm.name}
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums ${
+                          hrmConnected
+                            ? 'border-on/40 bg-on/10 text-on'
+                            : hrmConnecting
+                              ? 'border-under/40 bg-under/10 text-under'
+                              : hrmFailed
+                                ? 'border-danger/40 bg-danger/10 text-danger'
+                                : 'border-line/80 bg-deep text-dim'
+                        }`}
+                        title={`HRM status: ${hrmStatus ?? 'standby'}`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            hrmConnected
+                              ? 'bg-on shadow-[0_0_5px_rgb(94_230_168/0.8)]'
+                              : hrmConnecting
+                                ? 'animate-pulse bg-under'
+                                : hrmFailed
+                                  ? 'bg-danger'
+                                  : 'bg-dim/55'
+                          }`}
+                        />
+                        ♥ {assignedHrm.name}
+                        {hrmConnected
+                          ? hrmSample?.hrBpm !== undefined
+                            ? ` · ${Math.round(hrmSample.hrBpm)} bpm`
+                            : ' · Connected'
+                          : hrmConnecting
+                            ? ' · Connecting'
+                            : hrmFailed
+                              ? ' · Offline'
+                              : ''}
                       </span>
                     )}
                     <GarminMiniBadge status={garminStatus} />
@@ -607,9 +682,18 @@ export default function SessionBuilderPage() {
                         </span>
                       )}
                       <DeviceStatusChip
+                        kind="trainer"
                         deviceId={row.trainerId}
                         status={deviceStatus[row.trainerId]}
                         message={deviceStatusMessage[row.trainerId]}
+                        sample={deviceSamples[row.trainerId]}
+                      />
+                      <DeviceStatusChip
+                        kind="hrm"
+                        deviceId={row.hrmId}
+                        status={deviceStatus[row.hrmId]}
+                        message={deviceStatusMessage[row.hrmId]}
+                        sample={deviceSamples[row.hrmId]}
                       />
                     </div>
 

@@ -40,6 +40,16 @@ function DeviceAssignment({
         : status === 'disconnected' || status === 'error' || status === 'controlLost'
           ? 'bg-danger'
           : 'bg-dim/60';
+  const connected = status === 'connected' || status === 'controlAcquired';
+  const connecting = status === 'connecting';
+  const failed = status === 'disconnected' || status === 'error' || status === 'controlLost';
+  const statusText = connected
+    ? 'Connected'
+    : connecting
+      ? 'Connecting…'
+      : failed
+        ? 'Offline'
+        : 'Standby';
   return (
     <div className="flex items-center justify-between gap-2 rounded-[8px] border border-line/70 bg-deep/70 px-3 py-2 text-xs">
       <div className="flex min-w-0 items-center gap-2">
@@ -52,12 +62,27 @@ function DeviceAssignment({
         <span className="text-dim">{label}</span>
         <span className="truncate font-medium text-ink">{displayName}</span>
       </div>
-      {live && sample.powerW !== undefined && (
-        <span className="shrink-0 font-mono text-xs text-on tabular-nums">{Math.round(sample.powerW)} W</span>
-      )}
-      {live && sample.hrBpm !== undefined && (
-        <span className="shrink-0 font-mono text-xs text-danger tabular-nums">{Math.round(sample.hrBpm)} bpm</span>
-      )}
+      <div className="flex shrink-0 items-center gap-2">
+        {live && sample.powerW !== undefined && (
+          <span className="font-mono text-xs text-on tabular-nums">{Math.round(sample.powerW)} W</span>
+        )}
+        {live && sample.hrBpm !== undefined && (
+          <span className="font-mono text-xs text-danger tabular-nums">♥ {Math.round(sample.hrBpm)} bpm</span>
+        )}
+        <span
+          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+            connected
+              ? 'border-on/40 bg-on/10 text-on'
+              : connecting
+                ? 'border-under/40 bg-under/10 text-under'
+                : failed
+                  ? 'border-danger/40 bg-danger/10 text-danger'
+                  : 'border-line text-dim'
+          }`}
+        >
+          {statusText}
+        </span>
+      </div>
     </div>
   );
 }
